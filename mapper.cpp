@@ -2,7 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <msi.h>
-#include <GameInput.h>
+#include <v4/GameInput.h>
 #include <wrl/client.h>
 #include <mmsystem.h>
 #include <atomic>
@@ -18,6 +18,7 @@
 
 using Microsoft::WRL::ComPtr;
 using namespace gh3;
+using namespace GameInput::v4;
 constexpr wchar_t title[] = L"Riffmaster for Guitar Hero III";
 enum class Status { Waiting, Background, Ready, Blocked };
 
@@ -30,16 +31,18 @@ struct Mapper {
     std::atomic<Status> status{Status::Waiting};
     std::atomic<unsigned> presses{0};
     std::atomic<unsigned> reports{0};
+    std::atomic<unsigned> gameFocuses{0};
+    std::atomic<unsigned> gameReports{0};
+    std::atomic<unsigned> rejectedBatches{0};
 };
 
-void CALLBACK deviceChanged(GameInputCallbackToken, void* context, IGameInputDevice* device,
-                            uint64_t, GameInputDeviceStatus state, GameInputDeviceStatus) {
-    const auto* info = device->GetDeviceInfo();
-    if (info->vendorId != 0x0e6f || info->productId != 0x0248) return;
+void CALLBACK deviceChanged(GameInputCallbackToken, void* context, GameInputDeviceEvent event,
+                            IGameInputDevice* device) {
+    if (device->GetVendorId() != 0x0e6f || device->GetProductId() != 0x0248) return;
     auto& mapper = *static_cast<Mapper*>(context);
     std::lock_guard<std::mutex> guard(mapper.deviceLock);
-    if (state & GameInputDeviceConnected) mapper.guitar = device;
-    else if (mapper.guitar.Get() == device) mapper.guitar.Reset();
+    if (event == GameInputDeviceEventConnected) mapper.guitar = device;
+    else if (event == GameInputDeviceEventDisconnected && mapper.guitar.Get() == device) mapper.guitar.Reset();
 }
 
 class ForegroundGame {
@@ -97,7 +100,10 @@ struct Keyboard {
             held ^= changes[i];
             if (held & changes[i]) ++downs;
         }
-        if (sent != count) mapper.status = Status::Blocked;
+        if (sent != count) {
+            mapper.status = Status::Blocked;
+            ++mapper.rejectedBatches;
+        }
         return downs;
     }
 };
@@ -141,6 +147,7 @@ void run(Mapper& mapper) {
         }
         if (!focused || !device) releaseKeys();
         if (focused != wasFocused) {
+            if (focused) ++mapper.gameFocuses;
             suppress = physical;
             cursor.Reset(); // Do not replay history from the previous foreground app.
         }
@@ -173,13 +180,17 @@ void run(Mapper& mapper) {
                     physical = suppress = 0;
                     break;
                 }
-                if (cursor && reading->GetTimestamp() <= cursor->GetTimestamp()) break;
+                if (cursor && reading->GetTimestamp() <= cursor->GetTimestamp()) {
+                    Keys latest = 0;
+                    if (!getControls(reading.Get(), physical, latest) || latest == physical) break;
+                }
             }
             const bool baseline = !cursor;
             cursor = reading;
             Keys keys = 0;
             if (!getControls(reading.Get(), physical, keys)) continue;
             ++mapper.reports;
+            if (focused) ++mapper.gameReports;
             if (baseline) suppress |= keys;
             suppress &= keys;
             const Keys down = keys & ~physical & ~suppress;
@@ -234,7 +245,10 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
             std::wstring counts = L"Game key presses: " + std::to_wstring(mapper->presses.load())
                 + L"   Guitar reports: " + std::to_wstring(mapper->reports.load());
             SetWindowTextW(statusLabel, (std::wstring(state) + L"\r\n" + counts).c_str());
-            SetWindowTextW(window, (std::wstring(title) + L" | " + state + L" | " + counts).c_str());
+            const auto details = L" | Game sessions: " + std::to_wstring(mapper->gameFocuses.load())
+                + L"   In-game reports: " + std::to_wstring(mapper->gameReports.load())
+                + L"   Rejected: " + std::to_wstring(mapper->rejectedBatches.load());
+            SetWindowTextW(window, (std::wstring(title) + L" | " + state + L" | " + counts + details).c_str());
         }
         return 0;
     case WM_COMMAND:
@@ -271,10 +285,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         MessageBoxW(nullptr, L"Windows GameInput could not start.", title, MB_ICONERROR);
         return 1;
     }
-    mapper.api->SetFocusPolicy(static_cast<GameInputFocusPolicy>(0x40)); // Allow this mapper to read behind GH3.
     GameInputCallbackToken token{};
-    if (FAILED(mapper.api->RegisterDeviceCallback(nullptr, GameInputKindRawDeviceReport, GameInputDeviceConnected,
-            GameInputBlockingEnumeration, &mapper, deviceChanged, &token))) {
+    mapper.api->EnableBackgroundInput(true);
+    if (FAILED(mapper.api->RegisterDeviceCallback(nullptr, GameInputKindRawDeviceReport,
+            &mapper, deviceChanged, &token))) {
         MessageBoxW(nullptr, L"Windows could not register the Riffmaster input listener.", title, MB_ICONERROR);
         return 1;
     }
@@ -297,7 +311,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     mapper.stop = true;
     worker.join();
-    mapper.api->UnregisterCallback(token, UINT64_MAX);
+    mapper.api->UnregisterCallback(token);
     mapper.guitar.Reset();
     mapper.api.Reset();
     FreeLibrary(dll);
