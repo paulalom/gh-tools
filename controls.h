@@ -15,12 +15,6 @@ constexpr Keys bit(Key key) { return Keys{1} << key; }
 constexpr std::uint8_t tiltTrigger = 160;
 constexpr std::uint8_t tiltRelease = 132;
 
-// Set 1 scan codes from the PC game's keyboard diagram. 0x100 marks E0.
-constexpr std::array<unsigned, KeyCount> scans{
-    0x2f, 0x2e, 0x2d, 0x2c, 0x2a, 0x36, 0x35, 0x148, 0x150,
-    0x14b, 0x14d, 0x1c, 0x01, 0x39, 0x138, 0x0e
-};
-
 inline Keys decode(const std::uint8_t* raw, std::size_t size, Keys previous) {
     if (size < 7) return 0;
     Keys keys = (raw[5] | raw[6]) & 0x1f; // Main and solo fret banks.

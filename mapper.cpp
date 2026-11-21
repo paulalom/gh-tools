@@ -10,6 +10,7 @@
 #include <string>
 #include <thread>
 #include "controls.h"
+#include "input_event.h"
 
 #pragma comment(lib, "msi.lib")
 #pragma comment(lib, "winmm.lib")
@@ -67,6 +68,19 @@ public:
         }
         return matches;
     }
+    bool receivesMouse() const {
+        GUITHREADINFO info{};
+        info.cbSize = sizeof(info);
+        HWND target = nullptr;
+        if (GetGUIThreadInfo(0, &info)) target = info.hwndCapture;
+        if (!target) {
+            POINT pointer{};
+            if (GetCursorPos(&pointer)) target = WindowFromPoint(pointer);
+        }
+        DWORD pid = 0;
+        GetWindowThreadProcessId(target, &pid);
+        return matches && pid == lastPid;
+    }
 private:
     const std::wstring& gamePath;
     DWORD lastPid = 0;
@@ -74,23 +88,20 @@ private:
     bool matches = false;
 };
 
-struct Keyboard {
+struct GameControls {
     Keys held = 0;
     unsigned apply(Keys wanted, Mapper& mapper, ForegroundGame& game) {
         if (wanted & ~held && !game.active()) wanted = 0;
+        if ((wanted & ~held & bit(Power)) && !game.receivesMouse()) wanted &= ~bit(Power);
         INPUT events[KeyCount]{};
         Keys changes[KeyCount]{};
         UINT count = 0;
-        // Release old notes first. The scan-code table orders frets before strums.
+        // Release old notes first, then press frets before strums.
         for (unsigned down = 0; down < 2; ++down) {
             for (int i = 0; i < KeyCount; ++i) {
                 const Keys mask = bit(static_cast<Key>(i));
                 if (!((held ^ wanted) & mask) || bool(wanted & mask) != bool(down)) continue;
-                auto& event = events[count];
-                event.type = INPUT_KEYBOARD;
-                event.ki.wScan = static_cast<WORD>(scans[i] & 0xff);
-                event.ki.dwFlags = KEYEVENTF_SCANCODE | (down ? 0 : KEYEVENTF_KEYUP)
-                    | ((scans[i] & 0x100) ? KEYEVENTF_EXTENDEDKEY : 0);
+                events[count] = makeInput(static_cast<Key>(i), down != 0);
                 changes[count++] = mask;
             }
         }
@@ -128,12 +139,12 @@ void run(Mapper& mapper) {
     ForegroundGame game(mapper.gamePath);
     ComPtr<IGameInputDevice> current;
     ComPtr<IGameInputReading> cursor;
-    Keyboard keyboard;
+    GameControls output;
     Keys physical = 0, suppress = 0;
     bool wasFocused = false;
     ULONGLONG upUntil = 0, downUntil = 0, powerUntil = 0;
     auto releaseKeys = [&] {
-        keyboard.apply(0, mapper, game);
+        output.apply(0, mapper, game);
         upUntil = downUntil = powerUntil = 0;
     };
     while (!mapper.stop) {
@@ -171,7 +182,7 @@ void run(Mapper& mapper) {
             if (now < upUntil) wanted |= bit(PickUp) | bit(MenuUp);
             if (now < downUntil) wanted |= bit(PickDown) | bit(MenuDown);
             if (now < powerUntil) wanted |= bit(Power);
-            mapper.presses += keyboard.apply(wanted, mapper, game);
+            mapper.presses += output.apply(wanted, mapper, game);
         };
         // Walk the input history so even a strum between two polls is preserved.
         // On focus changes, device reconnection or expired history, use the latest state.
@@ -235,7 +246,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
         statusLabel = control(L"STATIC", L"Waiting for the guitar...", 0, 18, 15, 420, 34, 0);
         control(L"STATIC", L"The three-line Menu button is Start. Strum to move and press green to select.\r\n"
             L"View goes back or pauses. Play using either fret bank.\r\n"
-            L"Tilt for Star Power. Press the whammy bar for whammy.", 0, 18, 53, 438, 74, 0);
+            L"Tilt for Star Power (middle mouse). Press the whammy bar for whammy.", 0, 18, 53, 438, 74, 0);
         control(L"BUTTON", L"Stop mapper", WS_TABSTOP, 18, 134, 104, 28, 1);
         SetTimer(window, 1, 300, nullptr);
         return 0;
@@ -251,7 +262,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
             }
             std::wstring counts = L"Game key presses: " + std::to_wstring(mapper->presses.load())
                 + L"   Guitar reports: " + std::to_wstring(mapper->reports.load())
-                + L"   Star Power presses: " + std::to_wstring(mapper->powerPresses.load());
+                + L"   Star Power clicks: " + std::to_wstring(mapper->powerPresses.load());
             SetWindowTextW(statusLabel, (std::wstring(state) + L"\r\n" + counts).c_str());
             const auto details = L" | Game sessions: " + std::to_wstring(mapper->gameFocuses.load())
                 + L"   In-game reports: " + std::to_wstring(mapper->gameReports.load())

@@ -1,4 +1,5 @@
 #include "controls.h"
+#include "input_event.h"
 #include <cassert>
 
 using namespace gh3;
@@ -38,7 +39,13 @@ int main() {
     packet[3] = 1;
     assert(read(both) == 0);
     assert(decode(packet.data(), 4, both) == 0);
-    assert(scans[Power] == 0x39); // Space in GH3's keyboard layout.
+    const INPUT lift = makeInput(Power, true), lower = makeInput(Power, false);
+    assert(lift.type == INPUT_MOUSE && lift.mi.dwFlags == MOUSEEVENTF_MIDDLEDOWN);
+    assert(lower.type == INPUT_MOUSE && lower.mi.dwFlags == MOUSEEVENTF_MIDDLEUP);
+    const INPUT fret = makeInput(Green, true), arrowUp = makeInput(MenuUp, false);
+    assert(fret.type == INPUT_KEYBOARD && fret.ki.wScan == 0x2f && fret.ki.dwFlags == KEYEVENTF_SCANCODE);
+    assert(arrowUp.type == INPUT_KEYBOARD && arrowUp.ki.wScan == 0x48);
+    assert(arrowUp.ki.dwFlags == (KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
     packet.fill(0);
     const std::array<unsigned, 10> tiltReadings{93, 127, 159, 160, 182, 155, 132, 131, 155, 160};
     const std::array<bool, 10> expectedPower{false, false, false, true, true, true, true, false, false, true};
