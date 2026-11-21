@@ -20,14 +20,13 @@ constexpr std::array<unsigned, KeyCount> scans{
 inline Keys decode(const std::uint8_t* raw, std::size_t size, Keys previous) {
     if (size < 7) return 0;
     Keys keys = (raw[5] | raw[6]) & 0x1f; // Main and solo fret banks.
+    if (keys & bit(Green)) keys |= bit(Confirm);
     if (raw[1] & 1) keys |= bit(PickUp) | bit(MenuUp);
     if (raw[1] & 2) keys |= bit(PickDown) | bit(MenuDown);
     if (raw[1] & 4) keys |= bit(MenuLeft);
     if (raw[1] & 8) keys |= bit(MenuRight);
-    if (raw[0] & 4) keys |= bit(Confirm); // Menu
+    if (raw[0] & 4) keys |= bit(Start);   // Three-line Menu button
     if (raw[0] & 8) keys |= bit(Back);    // View
-    // Solo frets share the neck-stick click flag on this controller.
-    if ((raw[1] & 0x40) && !(raw[6] & 0x1f)) keys |= bit(Start);
     if (raw[2] >= ((previous & bit(Power)) ? 0xa0 : 0xd0)) keys |= bit(Power);
     if (raw[3] >= ((previous & bit(Whammy)) ? 8 : 20)) keys |= bit(Whammy);
     return keys;

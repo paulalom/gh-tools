@@ -226,9 +226,9 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
             return child;
         };
         statusLabel = control(L"STATIC", L"Waiting for the guitar...", 0, 18, 15, 420, 34, 0);
-        control(L"STATIC", L"Strum to move through menus. Menu confirms. View goes back or pauses.\r\n"
-            L"Play using either fret bank. Tilt for Star Power. Press the whammy bar for whammy.\r\n"
-            L"At a Start prompt, click the thumbstick on the back of the neck.", 0, 18, 53, 438, 74, 0);
+        control(L"STATIC", L"The three-line Menu button is Start. Strum to move and press green to select.\r\n"
+            L"View goes back or pauses. Play using either fret bank.\r\n"
+            L"Tilt for Star Power. Press the whammy bar for whammy.", 0, 18, 53, 438, 74, 0);
         control(L"BUTTON", L"Stop mapper", WS_TABSTOP, 18, 134, 104, 28, 1);
         SetTimer(window, 1, 300, nullptr);
         return 0;
