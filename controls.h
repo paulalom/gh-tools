@@ -11,6 +11,10 @@ enum Key {
 using Keys = std::uint32_t;
 constexpr Keys bit(Key key) { return Keys{1} << key; }
 
+// Separate lift and release levels keep a raised neck from firing repeatedly.
+constexpr std::uint8_t tiltTrigger = 160;
+constexpr std::uint8_t tiltRelease = 132;
+
 // Set 1 scan codes from the PC game's keyboard diagram. 0x100 marks E0.
 constexpr std::array<unsigned, KeyCount> scans{
     0x2f, 0x2e, 0x2d, 0x2c, 0x2a, 0x36, 0x35, 0x148, 0x150,
@@ -27,7 +31,7 @@ inline Keys decode(const std::uint8_t* raw, std::size_t size, Keys previous) {
     if (raw[1] & 8) keys |= bit(MenuRight);
     if (raw[0] & 4) keys |= bit(Start);   // Three-line Menu button
     if (raw[0] & 8) keys |= bit(Back);    // View
-    if (raw[2] >= ((previous & bit(Power)) ? 0xa0 : 0xd0)) keys |= bit(Power);
+    if (raw[2] >= ((previous & bit(Power)) ? tiltRelease : tiltTrigger)) keys |= bit(Power);
     if (raw[3] >= ((previous & bit(Whammy)) ? 8 : 20)) keys |= bit(Whammy);
     return keys;
 }

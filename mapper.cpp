@@ -29,6 +29,7 @@ struct Mapper {
     std::atomic<bool> stop{false};
     std::atomic<Status> status{Status::Waiting};
     std::atomic<unsigned> presses{0};
+    std::atomic<unsigned> powerPresses{0};
     std::atomic<unsigned> reports{0};
     std::atomic<unsigned> gameFocuses{0};
     std::atomic<unsigned> gameReports{0};
@@ -98,7 +99,10 @@ struct Keyboard {
         unsigned downs = 0;
         for (UINT i = 0; i < sent; ++i) {
             held ^= changes[i];
-            if (held & changes[i]) ++downs;
+            if (held & changes[i]) {
+                ++downs;
+                if (changes[i] == bit(Power)) ++mapper.powerPresses;
+            }
         }
         if (sent != count) {
             mapper.status = Status::Blocked;
@@ -127,10 +131,10 @@ void run(Mapper& mapper) {
     Keyboard keyboard;
     Keys physical = 0, suppress = 0;
     bool wasFocused = false;
-    ULONGLONG upUntil = 0, downUntil = 0;
+    ULONGLONG upUntil = 0, downUntil = 0, powerUntil = 0;
     auto releaseKeys = [&] {
         keyboard.apply(0, mapper, game);
-        upUntil = downUntil = 0;
+        upUntil = downUntil = powerUntil = 0;
     };
     while (!mapper.stop) {
         ComPtr<IGameInputDevice> device;
@@ -166,6 +170,7 @@ void run(Mapper& mapper) {
             Keys wanted = physical & ~suppress;
             if (now < upUntil) wanted |= bit(PickUp) | bit(MenuUp);
             if (now < downUntil) wanted |= bit(PickDown) | bit(MenuDown);
+            if (now < powerUntil) wanted |= bit(Power);
             mapper.presses += keyboard.apply(wanted, mapper, game);
         };
         // Walk the input history so even a strum between two polls is preserved.
@@ -198,6 +203,8 @@ void run(Mapper& mapper) {
             if (focused) {
                 if (down & bit(PickUp)) upUntil = GetTickCount64() + 24;
                 if (down & bit(PickDown)) downUntil = GetTickCount64() + 24;
+                // A quick lift can cross both thresholds in a single batch of reports.
+                if (down & bit(Power)) powerUntil = GetTickCount64() + 90;
                 apply();
             }
         }
@@ -243,7 +250,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
             default: break;
             }
             std::wstring counts = L"Game key presses: " + std::to_wstring(mapper->presses.load())
-                + L"   Guitar reports: " + std::to_wstring(mapper->reports.load());
+                + L"   Guitar reports: " + std::to_wstring(mapper->reports.load())
+                + L"   Star Power presses: " + std::to_wstring(mapper->powerPresses.load());
             SetWindowTextW(statusLabel, (std::wstring(state) + L"\r\n" + counts).c_str());
             const auto details = L" | Game sessions: " + std::to_wstring(mapper->gameFocuses.load())
                 + L"   In-game reports: " + std::to_wstring(mapper->gameReports.load())

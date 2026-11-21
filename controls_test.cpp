@@ -31,11 +31,21 @@ int main() {
     packet[3] = 90;
     const auto both = bit(Power) | bit(Whammy);
     assert(read() == both);
-    packet[2] = 0xb0;
+    packet[2] = tiltTrigger - 1;
     packet[3] = 11;
     assert(read() == 0 && read(both) == both);
     packet[2] = 0x10;
     packet[3] = 1;
     assert(read(both) == 0);
     assert(decode(packet.data(), 4, both) == 0);
+    assert(scans[Power] == 0x39); // Space in GH3's keyboard layout.
+    packet.fill(0);
+    const std::array<unsigned, 10> tiltReadings{93, 127, 159, 160, 182, 155, 132, 131, 155, 160};
+    const std::array<bool, 10> expectedPower{false, false, false, true, true, true, true, false, false, true};
+    Keys previous = 0;
+    for (std::size_t i = 0; i < tiltReadings.size(); ++i) {
+        packet[2] = static_cast<std::uint8_t>(tiltReadings[i]);
+        previous = read(previous);
+        assert(previous == (expectedPower[i] ? bit(Power) : 0));
+    }
 }
