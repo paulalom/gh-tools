@@ -30,7 +30,7 @@ int main() {
     packet.fill(0);
     packet[2] = 0xe0;
     packet[3] = 90;
-    const auto both = bit(Power) | bit(Whammy);
+    const auto both = bit(Power);
     assert(read() == both);
     packet[2] = tiltTrigger - 1;
     packet[3] = 11;
@@ -39,6 +39,19 @@ int main() {
     packet[3] = 1;
     assert(read(both) == 0);
     assert(decode(packet.data(), 4, both) == 0);
+    WhammyMotion motion;
+    assert(motion.movement(240, 0) == 0);
+    motion.accept(0, 0, 0);
+    assert(motion.movement(0, 0) == 0);
+    const int partial = motion.movement(90, 1);
+    const int full = motion.movement(255, 1);
+    assert(partial > 0 && full > partial);
+    motion.accept(partial, 90, 1);
+    assert(motion.movement(90, 2) == 0 && motion.movement(90, 33) == -2 * partial);
+    motion.accept(-2 * partial, 90, 33);
+    assert(motion.movement(0, 34) == partial);
+    motion.accept(partial, 0, 34);
+    assert(motion.offset == 0 && motion.movement(255, 35) == full);
     const INPUT lift = makeInput(Power, true), lower = makeInput(Power, false);
     assert(lift.type == INPUT_MOUSE && lift.mi.dwFlags == MOUSEEVENTF_MIDDLEDOWN);
     assert(lower.type == INPUT_MOUSE && lower.mi.dwFlags == MOUSEEVENTF_MIDDLEUP);

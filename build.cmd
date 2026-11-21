@@ -15,6 +15,13 @@ if errorlevel 1 exit /b 1
 controls_test.exe
 if errorlevel 1 exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W4 /DUNICODE /D_UNICODE "%~dp0mapper.cpp" /Fe:RiffmasterGH3.exe /link /SUBSYSTEM:WINDOWS ole32.lib
+if errorlevel 1 exit /b 1
+set "csc=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+"%csc%" /nologo /optimize+ /target:winexe /out:GH3Lyrics.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs"
+if errorlevel 1 exit /b 1
+"%csc%" /nologo /optimize+ /target:exe /main:GH3Singalong.LyricsTests /out:lyrics_test.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0LyricsTests.cs"
+if errorlevel 1 exit /b 1
+lyrics_test.exe
 set "result=%errorlevel%"
 popd
 exit /b %result%

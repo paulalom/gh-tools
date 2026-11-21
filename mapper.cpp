@@ -31,6 +31,7 @@ struct Mapper {
     std::atomic<Status> status{Status::Waiting};
     std::atomic<unsigned> presses{0};
     std::atomic<unsigned> powerPresses{0};
+    std::atomic<unsigned> whammyDepth{0}, whammyMoves{0};
     std::atomic<unsigned> reports{0};
     std::atomic<unsigned> gameFocuses{0};
     std::atomic<unsigned> gameReports{0};
@@ -123,13 +124,14 @@ struct GameControls {
     }
 };
 
-bool getControls(IGameInputReading* reading, Keys previous, Keys& result) {
+bool getControls(IGameInputReading* reading, Keys previous, Keys& result, unsigned& whammy) {
     ComPtr<IGameInputRawDeviceReport> report;
     if (!reading->GetRawReport(&report)) return false;
     std::uint8_t bytes[64]{};
     const size_t count = report->GetRawData(sizeof(bytes), bytes);
     if (count < 7) return false;
     result = decode(bytes, count, previous);
+    whammy = bytes[3];
     return true;
 }
 
@@ -140,11 +142,18 @@ void run(Mapper& mapper) {
     ComPtr<IGameInputDevice> current;
     ComPtr<IGameInputReading> cursor;
     GameControls output;
+    WhammyMotion motion;
+    unsigned depth = 0;
+    auto songEvent = [&](WPARAM event) {
+        HWND lyrics = FindWindowW(nullptr, L"GH3 Singalong input");
+        if (lyrics) PostMessageW(lyrics, WM_APP + 74, event, static_cast<LPARAM>(GetTickCount()));
+    };
     Keys physical = 0, suppress = 0;
     bool wasFocused = false;
     ULONGLONG upUntil = 0, downUntil = 0, powerUntil = 0;
     auto releaseKeys = [&] {
         output.apply(0, mapper, game);
+        motion = {};
         upUntil = downUntil = powerUntil = 0;
     };
     while (!mapper.stop) {
@@ -155,6 +164,7 @@ void run(Mapper& mapper) {
         }
         bool focused = game.active();
         if (device.Get() != current.Get()) {
+            if (current) songEvent(32);
             releaseKeys();
             cursor.Reset();
             current = device;
@@ -162,6 +172,7 @@ void run(Mapper& mapper) {
         }
         if (!focused || !device) releaseKeys();
         if (focused != wasFocused) {
+            if (!focused) songEvent(32);
             if (focused) ++mapper.gameFocuses;
             suppress = physical;
             cursor.Reset(); // Do not replay history from the previous foreground app.
@@ -198,13 +209,16 @@ void run(Mapper& mapper) {
                 }
                 if (cursor && reading->GetTimestamp() <= cursor->GetTimestamp()) {
                     Keys latest = 0;
-                    if (!getControls(reading.Get(), physical, latest) || latest == physical) break;
+                    unsigned latestDepth = 0;
+                    if (!getControls(reading.Get(), physical, latest, latestDepth)
+                        || (latest == physical && latestDepth == depth)) break;
                 }
             }
             const bool baseline = !cursor;
             cursor = reading;
             Keys keys = 0;
-            if (!getControls(reading.Get(), physical, keys)) continue;
+            if (!getControls(reading.Get(), physical, keys, depth)) continue;
+            mapper.whammyDepth = depth;
             ++mapper.reports;
             if (focused) ++mapper.gameReports;
             if (baseline) suppress |= keys;
@@ -212,6 +226,8 @@ void run(Mapper& mapper) {
             const Keys down = keys & ~physical & ~suppress;
             physical = keys;
             if (focused) {
+                if (down & (bit(Back) | bit(Start))) songEvent(32);
+                if (down & (bit(PickUp) | bit(PickDown))) songEvent(keys & 31);
                 if (down & bit(PickUp)) upUntil = GetTickCount64() + 24;
                 if (down & bit(PickDown)) downUntil = GetTickCount64() + 24;
                 // A quick lift can cross both thresholds in a single batch of reports.
@@ -220,6 +236,21 @@ void run(Mapper& mapper) {
             }
         }
         apply();
+        if (focused) {
+            const auto now = GetTickCount64();
+            const int step = motion.movement(depth, now);
+            if (!step) motion.accept(0, depth, now);
+            else if (game.active() && game.receivesMouse()) {
+                INPUT event{};
+                event.type = INPUT_MOUSE;
+                event.mi.dx = step;
+                event.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE;
+                if (SendInput(1, &event, sizeof(event)) == 1) {
+                    motion.accept(step, depth, now);
+                    ++mapper.whammyMoves;
+                } else ++mapper.rejectedBatches;
+            } else motion = {};
+        }
         Sleep(focused ? 2 : 12);
     }
     releaseKeys();
@@ -265,6 +296,8 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
                 + L"   Star Power clicks: " + std::to_wstring(mapper->powerPresses.load());
             SetWindowTextW(statusLabel, (std::wstring(state) + L"\r\n" + counts).c_str());
             const auto details = L" | Game sessions: " + std::to_wstring(mapper->gameFocuses.load())
+                + L"   Whammy: " + std::to_wstring((mapper->whammyDepth.load() * 100 + 127) / 255)
+                + L"%   Whammy moves: " + std::to_wstring(mapper->whammyMoves.load())
                 + L"   In-game reports: " + std::to_wstring(mapper->gameReports.load())
                 + L"   Rejected: " + std::to_wstring(mapper->rejectedBatches.load());
             SetWindowTextW(window, (std::wstring(title) + L" | " + state + L" | " + counts + details).c_str());
@@ -276,6 +309,26 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(window, message, wp, lp);
+}
+
+void startLyrics(const std::wstring& gamePath) {
+    if (FindWindowW(nullptr, L"GH3 Singalong input")) return;
+    wchar_t self[32768];
+    DWORD size = GetModuleFileNameW(nullptr, self, ARRAYSIZE(self));
+    if (!size || size == ARRAYSIZE(self)) return;
+    std::wstring path(self, size);
+    path.resize(path.find_last_of(L"\\/") + 1);
+    path += L"GH3Lyrics.exe";
+    if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) return;
+    std::wstring command = L"\"" + path + L"\" \"" + gamePath + L"\"";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (CreateProcessW(path.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+            &startup, &process)) {
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
@@ -324,6 +377,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
         CW_USEDEFAULT, CW_USEDEFAULT, 478, 219, nullptr, nullptr, instance, &mapper);
     if (!window) return 1;
     ShowWindow(window, SW_SHOWMINNOACTIVE);
+    startLyrics(mapper.gamePath);
     std::thread worker(run, std::ref(mapper));
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {

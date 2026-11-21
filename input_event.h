@@ -13,7 +13,7 @@ inline INPUT makeInput(Key key, bool down) {
     // GH3 keyboard scan codes. Bit 8 marks E0, and Power uses the mouse path above.
     constexpr std::array<unsigned, KeyCount> scans{
         0x2f, 0x2e, 0x2d, 0x2c, 0x2a, 0x36, 0x35, 0x148, 0x150,
-        0x14b, 0x14d, 0x1c, 0x01, 0, 0x138, 0x0e
+        0x14b, 0x14d, 0x1c, 0x01, 0, 0x0e
     };
     event.type = INPUT_KEYBOARD;
     event.ki.wScan = static_cast<WORD>(scans[key] & 0xff);

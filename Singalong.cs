@@ -1,0 +1,224 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.IO;
+using System.Net;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+using System.Windows.Forms;
+
+namespace GH3Singalong {
+    internal sealed class Caption : Form {
+        static readonly Color KeyColor = Color.FromArgb(1, 0, 1);
+        public string Line = "";
+        public Caption() {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false; TopMost = true; DoubleBuffered = true;
+            BackColor = TransparencyKey = KeyColor;
+            Text = "GH3 lyrics";
+        }
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override CreateParams CreateParams {
+            get {
+                var p = base.CreateParams;
+                p.ExStyle |= 0x08000000 | 0x00080000 | 0x20 | 0x80; // No activation, layered, click-through, tool window
+                return p;
+            }
+        }
+        internal static void Draw(Graphics g, Rectangle rect, string text) {
+            if (text.Length == 0 || rect.Width < 30 || rect.Height < 8) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var font = new FontFamily("Segoe UI"))
+            using (var path = new GraphicsPath())
+            using (var format = new StringFormat(StringFormat.GenericTypographic)) {
+                float size = Math.Max(16, Math.Min(56, rect.Height * .65f));
+                path.AddString(text, font, (int)FontStyle.Bold, size, PointF.Empty, format);
+                RectangleF ink = path.GetBounds();
+                if (ink.Width <= 0 || ink.Height <= 0) return;
+                float scale = Math.Min(1f, (rect.Width - 18) / ink.Width);
+                using (var transform = new Matrix(scale, 0, 0, scale,
+                    (rect.Width - ink.Width * scale) / 2 - ink.X * scale,
+                    (rect.Height - ink.Height * scale) / 2 - ink.Y * scale))
+                    path.Transform(transform);
+                using (var outline = new Pen(Color.Black, Math.Max(3f, size * scale * .13f))) {
+                    outline.LineJoin = LineJoin.Round;
+                    g.DrawPath(outline, path);
+                    g.FillPath(Brushes.White, path);
+                }
+            }
+        }
+        protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics, ClientRectangle, Line); }
+        public void Render(Rectangle bounds, string line) {
+            if (line.Length == 0) { if (Visible) Hide(); return; }
+            if (Bounds != bounds) Bounds = bounds;
+            if (Line != line) { Line = line; Invalidate(); }
+            if (!Visible) Show();
+        }
+    }
+
+    internal sealed class Singalong : ApplicationContext {
+        sealed class Receiver : NativeWindow {
+            readonly Singalong owner;
+            public Receiver(Singalong value) {
+                owner = value;
+                CreateHandle(new CreateParams { Caption = "GH3 Singalong input", ExStyle = 0x80 });
+            }
+            protected override void WndProc(ref Message m) {
+                if (m.Msg == 0x8000 + 74) {
+                    int mask = (int)m.WParam.ToInt64();
+                    if (mask == 32) owner.Pause();
+                    else if (mask > 0 && mask <= 31 && owner.GameWindow() != IntPtr.Zero) {
+                        owner.strums++; owner.clock.Strum(unchecked((int)m.LParam.ToInt64()), mask);
+                    }
+                }
+                base.WndProc(ref m);
+            }
+        }
+        [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out int pid);
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr hwnd, out RECT r);
+        [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr hwnd, ref Point p);
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool SetProp(IntPtr hwnd, string key, IntPtr value);
+        readonly string game;
+        int lastPid = -1;
+        bool correctGame;
+        readonly Caption caption = new Caption();
+        readonly SongClock clock;
+        readonly Receiver receiver;
+        readonly NotifyIcon tray;
+        readonly ContextMenuStrip menu = new ContextMenuStrip();
+        readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        volatile TimedLyrics lyrics;
+        volatile string loadError;
+        int trim, strums, lastReport;
+        int previousKeys;
+        bool hadFocus;
+        internal static string Cache {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GH3Singalong", "mynameisjonas.lrc"); }
+        }
+        internal static TimedLyrics LoadLyrics() {
+            if (File.Exists(Cache)) {
+                var cached = new TimedLyrics(File.ReadAllText(Cache));
+                if (cached.Count > 0) return cached;
+            }
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+            var req = (HttpWebRequest)WebRequest.Create("https://lrclib.net/api/get/5452143");
+            req.UserAgent = "GH3 Singalong/1.0"; req.Timeout = 12000; req.ReadWriteTimeout = 12000;
+            using (var response = req.GetResponse())
+            using (var reader = new StreamReader(response.GetResponseStream())) {
+                var item = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                if (!string.Equals(item["artistName"] as string, "Weezer", StringComparison.OrdinalIgnoreCase)
+                    || !string.Equals(item["trackName"] as string, "My Name Is Jonas", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("The lyrics provider returned a different recording.");
+                var source = item["syncedLyrics"] as string;
+                var parsed = new TimedLyrics(source ?? "");
+                if (parsed.Count == 0) throw new InvalidDataException("No timed lines were returned.");
+                Directory.CreateDirectory(Path.GetDirectoryName(Cache));
+                File.WriteAllText(Cache, source, new UTF8Encoding(false));
+                return parsed;
+            }
+        }
+        internal Singalong(string exe, List<Chart> charts) {
+            game = Path.GetFullPath(exe); clock = new SongClock(charts);
+            receiver = new Receiver(this);
+            menu.Items.Add("My Name Is Jonas · Weezer").Enabled = false;
+            menu.Items.Add("F8 at the first guitar note to sync manually").Enabled = false;
+            menu.Items.Add("F6 earlier / F7 later by 0.25 seconds").Enabled = false;
+            menu.Items.Add("Exit lyrics", null, (s, e) => ExitThread());
+            tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "GH3 lyrics · My Name Is Jonas", ContextMenuStrip = menu, Visible = true };
+            Task.Run(() => {
+                try { lyrics = LoadLyrics(); }
+                catch (Exception e) { loadError = e.Message; }
+            });
+            timer.Interval = 40; timer.Tick += Tick; timer.Start();
+        }
+        IntPtr GameWindow() {
+            IntPtr hwnd = GetForegroundWindow();
+            int pid; GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != lastPid) {
+                lastPid = pid; correctGame = false;
+                try { using (var proc = Process.GetProcessById(pid)) correctGame = string.Equals(proc.MainModule.FileName, game, StringComparison.OrdinalIgnoreCase); }
+                catch (System.ComponentModel.Win32Exception) { }
+                catch (InvalidOperationException) { }
+                catch (ArgumentException) { }
+            }
+            return correctGame ? hwnd : IntPtr.Zero;
+        }
+        void Reset() { clock.Reset(); if (caption.Visible) caption.Hide(); }
+        void Pause() { clock.Pause(Environment.TickCount); if (caption.Visible) caption.Hide(); }
+        void Tick(object sender, EventArgs e) {
+            var hwnd = GameWindow();
+            int now = Environment.TickCount;
+            if (unchecked(now - lastReport) >= 500 || lastReport == 0) {
+                lastReport = now;
+                SetProp(receiver.Handle, "GH3.Strums", new IntPtr(strums));
+                SetProp(receiver.Handle, "GH3.LyricStarts", new IntPtr(clock.Starts));
+                SetProp(receiver.Handle, "GH3.LyricMs", new IntPtr(clock.Running ? clock.AudioTime(now) + 1 : 0));
+                SetProp(receiver.Handle, "GH3.LineVisible", new IntPtr(caption.Visible ? 1 : 0));
+            }
+            if (hwnd == IntPtr.Zero) { if (hadFocus) Pause(); hadFocus = false; return; }
+            int keys = 0;
+            int[] listen = { 0x75, 0x76, 0x77, 0x1b, 0x78 }; // F6, F7, F8, Escape, F9
+            for (int i = 0; i < listen.Length; i++) if (GetAsyncKeyState(listen[i]) < 0) keys |= 1 << i;
+            int down = hadFocus ? keys & ~previousKeys : 0;
+            previousKeys = keys; hadFocus = true;
+            if ((down & 8) != 0) Pause();
+            if ((down & 16) != 0) Reset();
+            if ((down & 4) != 0) clock.StartAtFirstNote(now);
+            if ((down & 1) != 0) trim += 250;
+            if ((down & 2) != 0) trim -= 250;
+            if (!clock.Running) { if (caption.Visible) caption.Hide(); return; }
+            int t = clock.AudioTime(now);
+            if (t > 209000) { Reset(); return; }
+            RECT rect; var origin = new Point();
+            if (!GetClientRect(hwnd, out rect) || !ClientToScreen(hwnd, ref origin) || rect.Bottom < 100) { caption.Hide(); return; }
+            int width = rect.Right * 84 / 100, height = Math.Max(30, rect.Bottom * 7 / 100);
+            var area = new Rectangle(origin.X + (rect.Right - width) / 2, origin.Y + rect.Bottom - height - Math.Max(3, rect.Bottom / 120), width, height);
+            TimedLyrics available = lyrics;
+            string text = available == null ? (loadError == null ? "" : "Timed lyrics unavailable") : available.At(t + trim);
+            caption.Render(area, text);
+        }
+        protected override void ExitThreadCore() {
+            timer.Stop(); timer.Dispose(); receiver.DestroyHandle(); tray.Dispose(); menu.Dispose(); caption.Dispose();
+            base.ExitThreadCore();
+        }
+    }
+
+    internal static class LyricsProgram {
+        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [STAThread] static int Main(string[] args) {
+            try {
+                string exe;
+                if (args.Length == 1) exe = args[0];
+                else {
+                    using (var machine = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry32))
+                    using (var install = machine.OpenSubKey(@"SOFTWARE\Aspyr\Guitar Hero III")) {
+                        string path = install == null ? null : install.GetValue("Path") as string;
+                        if (string.IsNullOrEmpty(path)) throw new FileNotFoundException("Start the Riffmaster mapper to locate your GH3 installation.");
+                        exe = Path.Combine(path, "GH3.exe");
+                    }
+                }
+                string file = Path.Combine(Path.GetDirectoryName(exe), "DATA", "SONGS", "mynameisjonas_song.pak.xen");
+                var charts = Chart.Load(file, "mynameisjonas");
+                bool created;
+                using (var single = new Mutex(true, @"Local\GH3.Riffmaster.Singalong", out created)) {
+                    if (!created) return 0;
+                    SetProcessDPIAware();
+                    Application.EnableVisualStyles();
+                    using (var app = new Singalong(exe, charts)) Application.Run(app);
+                }
+                return 0;
+            } catch (Exception e) {
+                MessageBox.Show(e.Message, "GH3 lyrics");
+                return 1;
+            }
+        }
+    }
+}
