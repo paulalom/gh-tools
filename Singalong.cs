@@ -4,12 +4,10 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
-using System.Net;
 using System.Runtime.InteropServices;
-using System.Text;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 namespace GH3Singalong {
@@ -73,7 +71,8 @@ namespace GH3Singalong {
                     int mask = (int)m.WParam.ToInt64();
                     if (mask == 32) owner.Pause();
                     else if (mask > 0 && mask <= 31 && owner.GameWindow() != IntPtr.Zero) {
-                        owner.strums++; owner.clock.Strum(unchecked((int)m.LParam.ToInt64()), mask);
+                        owner.strums++;
+                        if (owner.audio.Status < 0) owner.clock.Strum(unchecked((int)m.LParam.ToInt64()), mask);
                     }
                 }
                 base.WndProc(ref m);
@@ -95,48 +94,43 @@ namespace GH3Singalong {
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
-        volatile TimedLyrics lyrics;
-        volatile string loadError;
+        readonly Catalog catalog;
+        readonly GameListener audio;
+        readonly MusicTrack jonas;
+        MusicTrack selected;
+        Task<TimedLyrics> words;
+        readonly Dictionary<string,int> trims = new Dictionary<string,int>();
+        int displayMs, audioStarts;
+        AudioMatch previousAudio;
         int trim, strums, lastReport;
         int previousKeys;
         bool hadFocus;
-        internal static string Cache {
-            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GH3Singalong", "mynameisjonas.lrc"); }
-        }
-        internal static TimedLyrics LoadLyrics() {
-            if (File.Exists(Cache)) {
-                var cached = new TimedLyrics(File.ReadAllText(Cache));
-                if (cached.Count > 0) return cached;
-            }
-            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
-            var req = (HttpWebRequest)WebRequest.Create("https://lrclib.net/api/get/5452143");
-            req.UserAgent = "GH3 Singalong/1.0"; req.Timeout = 12000; req.ReadWriteTimeout = 12000;
-            using (var response = req.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream())) {
-                var item = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                if (!string.Equals(item["artistName"] as string, "Weezer", StringComparison.OrdinalIgnoreCase)
-                    || !string.Equals(item["trackName"] as string, "My Name Is Jonas", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("The lyrics provider returned a different recording.");
-                var source = item["syncedLyrics"] as string;
-                var parsed = new TimedLyrics(source ?? "");
-                if (parsed.Count == 0) throw new InvalidDataException("No timed lines were returned.");
-                Directory.CreateDirectory(Path.GetDirectoryName(Cache));
-                File.WriteAllText(Cache, source, new UTF8Encoding(false));
-                return parsed;
-            }
+        void SelectTrack(MusicTrack track) {
+            if (selected == track) return;
+            if (selected != null) trims[selected.Id] = trim;
+            selected = track;
+            menu.Items[0].Text = track == null ? "Listening for GH3 music" : track.Title + " · " + track.Artist;
+            caption.Hide(); trim = 0; words = null;
+            if (track == null) return;
+            trims.TryGetValue(track.Id, out trim);
+            words = Task.Run(() => {
+                try { string text = LyricStore.Load(game, track); return text == null ? null : new TimedLyrics(text); }
+                catch (IOException) { return null; }
+                catch (System.Net.WebException) { return null; }
+                catch (UnauthorizedAccessException) { return null; }
+            });
         }
         internal Singalong(string exe, List<Chart> charts) {
             game = Path.GetFullPath(exe); clock = new SongClock(charts);
+            catalog = new Catalog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GH3Songs.index"));
+            jonas = catalog.Tracks.First(t => t.Id == "mynameisjonas");
+            audio = new GameListener(catalog);
             receiver = new Receiver(this);
-            menu.Items.Add("My Name Is Jonas · Weezer").Enabled = false;
-            menu.Items.Add("F8 at the first guitar note to sync manually").Enabled = false;
+            menu.Items.Add("Listening for GH3 music").Enabled = false;
+            menu.Items.Add("F8 at the first note for manual Jonas sync").Enabled = false;
             menu.Items.Add("F6 earlier / F7 later by 0.25 seconds").Enabled = false;
             menu.Items.Add("Exit lyrics", null, (s, e) => ExitThread());
-            tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "GH3 lyrics · My Name Is Jonas", ContextMenuStrip = menu, Visible = true };
-            Task.Run(() => {
-                try { lyrics = LoadLyrics(); }
-                catch (Exception e) { loadError = e.Message; }
-            });
+            tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Guitar Hero III sing-along lyrics", ContextMenuStrip = menu, Visible = true };
             timer.Interval = 40; timer.Tick += Tick; timer.Start();
         }
         IntPtr GameWindow() {
@@ -151,19 +145,23 @@ namespace GH3Singalong {
             }
             return correctGame ? hwnd : IntPtr.Zero;
         }
-        void Reset() { clock.Reset(); if (caption.Visible) caption.Hide(); }
-        void Pause() { clock.Pause(Environment.TickCount); if (caption.Visible) caption.Hide(); }
+        void Reset() { audio.Reset(); previousAudio = null; clock.Reset(); if (caption.Visible) caption.Hide(); }
+        void Pause() { audio.Reset(); previousAudio = null; clock.Pause(Environment.TickCount); if (caption.Visible) caption.Hide(); }
         void Tick(object sender, EventArgs e) {
             var hwnd = GameWindow();
             int now = Environment.TickCount;
+            audio.Tick(hwnd == IntPtr.Zero ? 0 : lastPid, now);
             if (unchecked(now - lastReport) >= 500 || lastReport == 0) {
                 lastReport = now;
                 SetProp(receiver.Handle, "GH3.Strums", new IntPtr(strums));
-                SetProp(receiver.Handle, "GH3.LyricStarts", new IntPtr(clock.Starts));
-                SetProp(receiver.Handle, "GH3.LyricMs", new IntPtr(clock.Running ? clock.AudioTime(now) + 1 : 0));
+                SetProp(receiver.Handle, "GH3.LyricStarts", new IntPtr(clock.Starts + audioStarts));
+                SetProp(receiver.Handle, "GH3.LyricMs", new IntPtr(displayMs));
+                SetProp(receiver.Handle, "GH3.AudioTrack", new IntPtr(previousAudio == null ? 0 : catalog.Tracks.IndexOf(previousAudio.Track) + 1));
+                SetProp(receiver.Handle, "GH3.AudioStatus", new IntPtr(audio.Status));
+                SetProp(receiver.Handle, "GH3.AudioWindows", new IntPtr(audio.WindowsRead));
                 SetProp(receiver.Handle, "GH3.LineVisible", new IntPtr(caption.Visible ? 1 : 0));
             }
-            if (hwnd == IntPtr.Zero) { if (hadFocus) Pause(); hadFocus = false; return; }
+            if (hwnd == IntPtr.Zero) { if (hadFocus) Pause(); hadFocus = false; displayMs = 0; return; }
             int keys = 0;
             int[] listen = { 0x75, 0x76, 0x77, 0x1b, 0x78 }; // F6, F7, F8, Escape, F9
             for (int i = 0; i < listen.Length; i++) if (GetAsyncKeyState(listen[i]) < 0) keys |= 1 << i;
@@ -174,19 +172,34 @@ namespace GH3Singalong {
             if ((down & 4) != 0) clock.StartAtFirstNote(now);
             if ((down & 1) != 0) trim += 250;
             if ((down & 2) != 0) trim -= 250;
-            if (!clock.Running) { if (caption.Visible) caption.Hide(); return; }
-            int t = clock.AudioTime(now);
-            if (t > 209000) { Reset(); return; }
+            AudioMatch match = audio.Current;
+            int t;
+            if (match != null) {
+                if (previousAudio == null || previousAudio.Track != match.Track ||
+                    Math.Abs(previousAudio.Position(now) - match.Position(now)) > 1300) audioStarts++;
+                previousAudio = match;
+                if (clock.Running) clock.Reset();
+                SelectTrack(match.Track);
+                t = match.Position(now) - match.Track.LeadIn;
+            } else {
+                previousAudio = null;
+                if (!clock.Running || clock.AudioTime(now) > 209000) {
+                    if (clock.Running) clock.Reset();
+                    displayMs = 0; if (caption.Visible) caption.Hide(); return;
+                }
+                SelectTrack(jonas); t = clock.AudioTime(now);
+            }
+            displayMs = t + 1;
             RECT rect; var origin = new Point();
             if (!GetClientRect(hwnd, out rect) || !ClientToScreen(hwnd, ref origin) || rect.Bottom < 100) { caption.Hide(); return; }
             int width = rect.Right * 84 / 100, height = Math.Max(30, rect.Bottom * 7 / 100);
             var area = new Rectangle(origin.X + (rect.Right - width) / 2, origin.Y + rect.Bottom - height - Math.Max(3, rect.Bottom / 120), width, height);
-            TimedLyrics available = lyrics;
-            string text = available == null ? (loadError == null ? "" : "Timed lyrics unavailable") : available.At(t + trim);
+            TimedLyrics available = words != null && words.Status == TaskStatus.RanToCompletion ? words.Result : null;
+            string text = available == null ? "" : available.At(t + trim);
             caption.Render(area, text);
         }
         protected override void ExitThreadCore() {
-            timer.Stop(); timer.Dispose(); receiver.DestroyHandle(); tray.Dispose(); menu.Dispose(); caption.Dispose();
+            timer.Stop(); audio.Dispose(); timer.Dispose(); receiver.DestroyHandle(); tray.Dispose(); menu.Dispose(); caption.Dispose();
             base.ExitThreadCore();
         }
     }

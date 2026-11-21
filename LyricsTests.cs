@@ -7,6 +7,30 @@ namespace GH3Singalong {
     internal static class LyricsTests {
         static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
         public static int Main(string[] args) {
+            if (args.Length > 0 && args[0] == "--audio") {
+                var c = new Catalog(args[1]);
+                if (args.Length == 2) {
+                    foreach (var track in c.Tracks) {
+                        const int index = 311, n = 38, length = 7300;
+                        var query = track.Prints[0].Skip(index).Take(n).ToArray();
+                        var found = MusicMatcher.Find(c, query, length, 300000, null);
+                        Check(found != null && found.Track == track, "Catalog match: " + track.Id);
+                    }
+                    Check(MusicMatcher.Find(c, new uint[40], 8000, 120000, null) == null, "Silence recognized");
+                    Console.WriteLine("Exact fingerprint lookup passed for " + c.Tracks.Count + " tracks.");
+                } else {
+                    var bytes = File.ReadAllBytes(args[2]); var pcm = new short[bytes.Length/2];
+                    Buffer.BlockCopy(bytes, 0, pcm, 0, bytes.Length);
+                    var found = MusicMatcher.Find(c, MusicMatcher.Print(pcm), pcm.Length * 1000 / 11025, 100000, null);
+                    if (args[3] == "preview") Check(found == null, "Song preview accepted as gameplay");
+                    else {
+                        Check(found != null && found.Track.Id == args[3], "Wrong recording");
+                        Check(Math.Abs(found.BankMs - int.Parse(args[4])) <= 250, "Wrong playback position: " + found.BankMs);
+                    }
+                    Console.WriteLine(found == null ? "Preview excluded" : found.Track.Title + " at " + found.BankMs + " ms");
+                }
+                return 0;
+            }
             var lrc = new TimedLyrics("[offset:100]\n[00:01.50][00:03.500]First\n[00:05.0]\n[00:06]Last");
             Check(lrc.Count == 4 && lrc.At(1399) == "" && lrc.At(1400) == "First" && lrc.At(5000) == "" &&
                 lrc.At(5900) == "Last" && lrc.At(16000) == "", "LRC start/stop, precision, repeat or offset");

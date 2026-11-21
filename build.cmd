@@ -17,9 +17,11 @@ if errorlevel 1 exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /utf-8 /W4 /DUNICODE /D_UNICODE "%~dp0mapper.cpp" /Fe:RiffmasterGH3.exe /link /SUBSYSTEM:WINDOWS ole32.lib
 if errorlevel 1 exit /b 1
 set "csc=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-"%csc%" /nologo /optimize+ /target:winexe /out:GH3Lyrics.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs"
+cl /nologo /O2 /MT /EHsc /std:c++17 /W4 /LD "%~dp0game_audio.cpp" /Fe:GH3Audio.dll /link ole32.lib mmdevapi.lib
 if errorlevel 1 exit /b 1
-"%csc%" /nologo /optimize+ /target:exe /main:GH3Singalong.LyricsTests /out:lyrics_test.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0LyricsTests.cs"
+"%csc%" /nologo /optimize+ /platform:x64 /target:winexe /out:GH3Lyrics.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0AudioRecognition.cs" "%~dp0MusicCatalog.cs"
+if errorlevel 1 exit /b 1
+"%csc%" /nologo /optimize+ /platform:x64 /target:exe /main:GH3Singalong.LyricsTests /out:lyrics_test.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0LyricsTests.cs" "%~dp0AudioRecognition.cs" "%~dp0MusicCatalog.cs"
 if errorlevel 1 exit /b 1
 lyrics_test.exe
 set "result=%errorlevel%"
