@@ -2,7 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <msi.h>
-#include <v4/GameInput.h>
+#include <GameInput.h>
 #include <wrl/client.h>
 #include <mmsystem.h>
 #include <atomic>
@@ -18,7 +18,6 @@
 
 using Microsoft::WRL::ComPtr;
 using namespace gh3;
-using namespace GameInput::v4;
 constexpr wchar_t title[] = L"Riffmaster for Guitar Hero III";
 enum class Status { Waiting, Background, Ready, Blocked };
 
@@ -36,13 +35,14 @@ struct Mapper {
     std::atomic<unsigned> rejectedBatches{0};
 };
 
-void CALLBACK deviceChanged(GameInputCallbackToken, void* context, GameInputDeviceEvent event,
-                            IGameInputDevice* device) {
-    if (device->GetVendorId() != 0x0e6f || device->GetProductId() != 0x0248) return;
+void CALLBACK deviceChanged(GameInputCallbackToken, void* context, IGameInputDevice* device,
+                            uint64_t, GameInputDeviceStatus state, GameInputDeviceStatus) {
+    const auto* info = device->GetDeviceInfo();
+    if (info->vendorId != 0x0e6f || info->productId != 0x0248) return;
     auto& mapper = *static_cast<Mapper*>(context);
     std::lock_guard<std::mutex> guard(mapper.deviceLock);
-    if (event == GameInputDeviceEventConnected) mapper.guitar = device;
-    else if (event == GameInputDeviceEventDisconnected && mapper.guitar.Get() == device) mapper.guitar.Reset();
+    if (state & GameInputDeviceConnected) mapper.guitar = device;
+    else if (mapper.guitar.Get() == device) mapper.guitar.Reset();
 }
 
 class ForegroundGame {
@@ -278,17 +278,19 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     mapper.gamePath = path;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    auto dll = LoadLibraryExW(L"GameInputRedist.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-    using Initialize = HRESULT(WINAPI*)(REFIID, void**);
-    auto init = dll ? reinterpret_cast<Initialize>(GetProcAddress(dll, "GameInputInitialize")) : nullptr;
-    if (!init || FAILED(init(__uuidof(IGameInput), reinterpret_cast<void**>(mapper.api.GetAddressOf())))) {
+    // Use the Windows entry point so the mapper's per-executable runtime choice is honored.
+    auto dll = LoadLibraryExW(L"GameInput.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    using Create = decltype(&GameInputCreate);
+    auto create = dll ? reinterpret_cast<Create>(GetProcAddress(dll, "GameInputCreate")) : nullptr;
+    if (!create || FAILED(create(mapper.api.GetAddressOf()))) {
         MessageBoxW(nullptr, L"Windows GameInput could not start.", title, MB_ICONERROR);
         return 1;
     }
     GameInputCallbackToken token{};
-    mapper.api->EnableBackgroundInput(true);
+    // The in-box v0 runtime permits background controller input under its default policy.
+    mapper.api->SetFocusPolicy(GameInputDefaultFocusPolicy);
     if (FAILED(mapper.api->RegisterDeviceCallback(nullptr, GameInputKindRawDeviceReport,
-            &mapper, deviceChanged, &token))) {
+            GameInputDeviceConnected, GameInputBlockingEnumeration, &mapper, deviceChanged, &token))) {
         MessageBoxW(nullptr, L"Windows could not register the Riffmaster input listener.", title, MB_ICONERROR);
         return 1;
     }
@@ -311,7 +313,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
     }
     mapper.stop = true;
     worker.join();
-    mapper.api->UnregisterCallback(token);
+    mapper.api->UnregisterCallback(token, UINT64_MAX);
     mapper.guitar.Reset();
     mapper.api.Reset();
     FreeLibrary(dll);
