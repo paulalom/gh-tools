@@ -29,23 +29,36 @@ inline Keys decode(const std::uint8_t* raw, std::size_t size, Keys previous) {
     return keys;
 }
 
-// GH3's keyboard/mouse mode reads side-to-side motion. Alternate around the
-// starting point while held, so a partial bend continues between input reports.
+// GH3's mouse binding needs a distinct lateral stroke. Make even the first
+// stroke large enough to register, then scale total mouse travel per second
+// linearly with the reported depth. Alternate between the origin and one
+// point inside the game window so the pointer doesn't walk across the screen.
 struct WhammyMotion {
     int offset = 0;
-    bool right = true;
-    std::uint64_t next = 0;
+    std::uint64_t lastStroke = 0;
     bool armed = false;
+    bool moving = false;
+    static constexpr unsigned rest = 2;
     int movement(unsigned depth, std::uint64_t now) const {
-        if (depth <= 3) return -offset;
-        if (!armed || now < next) return 0;
-        const int amplitude = 1 + static_cast<int>((depth - 4) * 30 / 251);
-        return (right ? amplitude : -amplitude) - offset;
+        if (depth <= rest) return -offset;
+        if (!armed) return 0;
+        const unsigned active = depth - rest;
+        constexpr unsigned range = 255 - rest;
+        // The former full stroke was 62 mouse counts. Keep that known-working
+        // size at the bottom of the range, reaching 96 at a full press.
+        const int width = 62 + static_cast<int>(34 * active / range);
+        const int step = offset ? -offset : width;
+        const unsigned distance = static_cast<unsigned>(step < 0 ? -step : step);
+        // 96 counts every 32 ms at full depth. Recompute the interval on
+        // every poll so pushing deeper responds even after a shallow press.
+        const unsigned rate = 3 * active;
+        const unsigned interval = (distance * range + rate - 1) / rate;
+        return !moving || now - lastStroke >= interval ? step : 0;
     }
     void accept(int delta, unsigned depth, std::uint64_t now) {
         offset += delta;
-        if (depth <= 3) { right = true; next = 0; armed = true; }
-        else if (delta) { right = !right; next = now + 32; }
+        if (depth <= rest) { armed = true; moving = false; }
+        else if (delta) { lastStroke = now; moving = true; }
     }
 };
 }

@@ -82,6 +82,13 @@ public:
         GetWindowThreadProcessId(target, &pid);
         return matches && pid == lastPid;
     }
+    int inwardStroke(int width) const {
+        POINT point{};
+        RECT client{};
+        if (GetCursorPos(&point) && ScreenToClient(lastWindow, &point) && GetClientRect(lastWindow, &client)
+                && point.x > client.right / 2) return -width;
+        return width;
+    }
 private:
     const std::wstring& gamePath;
     DWORD lastPid = 0;
@@ -236,11 +243,12 @@ void run(Mapper& mapper) {
             }
         }
         apply();
-        if (focused) {
+        if (focused && cursor) {
             const auto now = GetTickCount64();
-            const int step = motion.movement(depth, now);
+            int step = motion.movement(depth, now);
             if (!step) motion.accept(0, depth, now);
             else if (game.active() && game.receivesMouse()) {
+                if (!motion.offset) step = game.inwardStroke(step);
                 INPUT event{};
                 event.type = INPUT_MOUSE;
                 event.mi.dx = step;
