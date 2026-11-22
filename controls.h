@@ -12,8 +12,8 @@ using Keys = std::uint32_t;
 constexpr Keys bit(Key key) { return Keys{1} << key; }
 
 // Separate lift and release levels keep a raised neck from firing repeatedly.
-constexpr std::uint8_t tiltTrigger = 160;
-constexpr std::uint8_t tiltRelease = 132;
+constexpr std::uint8_t tiltTrigger = 132;
+constexpr std::uint8_t tiltRelease = 120;
 
 inline Keys decode(const std::uint8_t* raw, std::size_t size, Keys previous) {
     if (size < 7) return 0;

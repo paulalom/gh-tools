@@ -85,7 +85,9 @@ int main() {
     assert(arrowUp.type == INPUT_KEYBOARD && arrowUp.ki.wScan == 0x48);
     assert(arrowUp.ki.dwFlags == (KEYEVENTF_SCANCODE | KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
     packet.fill(0);
-    const std::array<unsigned, 10> tiltReadings{93, 127, 159, 160, 182, 155, 132, 131, 155, 160};
+    // A normal playing angle and small movements stay below the trigger.
+    // Shorter lifts fire once and rearm after the neck is lowered.
+    const std::array<unsigned, 10> tiltReadings{93, 110, 131, 132, 146, 127, 120, 119, 128, 134};
     const std::array<bool, 10> expectedPower{false, false, false, true, true, true, true, false, false, true};
     Keys previous = 0;
     for (std::size_t i = 0; i < tiltReadings.size(); ++i) {
