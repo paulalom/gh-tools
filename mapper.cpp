@@ -86,27 +86,36 @@ public:
     }
     bool usesNativeGuitar() {
         const auto now = GetTickCount64();
-        if (nativePid == lastPid && (nativeKnown || now < nextCheck)) return nativeGuitar;
-        nativePid = lastPid;
-        nativeKnown = nativeGuitar = false;
+        if (nativePid == lastPid && (nativeTilt || now < nextCheck)) return nativeGuitar;
+        if (nativePid != lastPid) {
+            nativePid = lastPid;
+            nativeGuitar = nativeTilt = false;
+        }
         nextCheck = now + 1000;
         // Installing the adapter while GH3 is open takes effect at the next launch.
         // Check the library actually in use before retiring keyboard/mouse input.
         HANDLE modules = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, lastPid);
-        if (modules == INVALID_HANDLE_VALUE) return false;
+        if (modules == INVALID_HANDLE_VALUE) return nativeGuitar;
         MODULEENTRY32W module{};
         module.dwSize = sizeof(module);
-        for (BOOL ok = Module32FirstW(modules, &module); ok; ok = Module32NextW(modules, &module)) {
-            if (_wcsicmp(module.szModule, L"xinput1_3.dll") != 0) continue;
-            nativeKnown = true;
-            nativeGuitar = _wcsicmp(module.szExePath, (gameDir + L"xinput1_3.dll").c_str()) == 0
-                && GetPrivateProfileIntW(L"overrides", L"force_gh_guitar", 0,
-                                         (gameDir + L"input_config.ini").c_str()) != 0;
-            if (nativeGuitar) break;
+        const auto adapterPath = gameDir + L"xinput1_3.dll";
+        const auto backendPath = gameDir + L"RiffmasterXInputBackend.dll";
+        if (!Module32FirstW(modules, &module)) {
+            CloseHandle(modules);
+            return nativeGuitar;
         }
+        bool adapterLoaded = false, backendLoaded = false;
+        do {
+            if (_wcsicmp(module.szExePath, backendPath.c_str()) == 0) backendLoaded = true;
+            if (_wcsicmp(module.szExePath, adapterPath.c_str()) == 0) adapterLoaded = true;
+        } while (Module32NextW(modules, &module));
         CloseHandle(modules);
+        nativeGuitar = adapterLoaded && GetPrivateProfileIntW(L"overrides", L"force_gh_guitar", 0,
+                                         (gameDir + L"input_config.ini").c_str()) != 0;
+        nativeTilt = backendLoaded && nativeGuitar;
         return nativeGuitar;
     }
+    bool usesNativeTilt() const { return nativeTilt; }
     int inwardDirection() const {
         POINT point{};
         RECT client{};
@@ -118,7 +127,7 @@ private:
     const std::wstring& gamePath;
     const std::wstring gameDir;
     DWORD nativePid = 0;
-    bool nativeKnown = false, nativeGuitar = false;
+    bool nativeTilt = false, nativeGuitar = false;
     ULONGLONG nextCheck = 0;
     DWORD lastPid = 0;
     HWND lastWindow = nullptr;
@@ -226,7 +235,8 @@ void run(Mapper& mapper) {
 
         auto apply = [&] {
             if (!focused) return;
-            const Keys wanted = presses.output(physical & ~suppress, GetTickCount64(), native);
+            const Keys wanted = game.usesNativeTilt() ? 0 :
+                presses.output(physical & ~suppress, GetTickCount64(), native);
             mapper.presses += output.apply(wanted, mapper, game);
         };
         // Walk the input history so even a strum between two polls is preserved.

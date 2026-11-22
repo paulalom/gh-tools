@@ -1,0 +1,5 @@
+LIBRARY xinput1_3
+EXPORTS
+    XInputGetState=_ReadState@8 @2
+    XInputGetCapabilities=_ReadCapabilities@12 @4
+    XInputEnable=_EnableInput@4 @5
