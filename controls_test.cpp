@@ -93,4 +93,29 @@ int main() {
         previous = read(previous);
         assert(previous == (expectedPower[i] ? bit(Power) : 0));
     }
+    GamePresses presses;
+    const Keys played = bit(Green) | bit(Confirm) | bit(PickUp) | bit(MenuUp);
+    presses.press(played | bit(Power), 100);
+    assert(presses.output(played | bit(Power), 100, true) == bit(Power));
+    assert(presses.output(0, 110, false) == (bit(PickUp) | bit(MenuUp) | bit(Power)));
+    assert(presses.output(0, 189, true) == bit(Power));
+    assert(presses.output(played | bit(Start), 190, true) == 0);
+    assert(presses.output(played, 190, false) == played);
+    presses = {};
+    // Replay two neck lifts while fretting. Count middle-button down transitions.
+    previous = 0;
+    Keys sent = 0;
+    unsigned clicks = 0;
+    for (std::size_t i = 0; i < tiltReadings.size(); ++i) {
+        packet[2] = static_cast<std::uint8_t>(tiltReadings[i]);
+        const Keys physical = read(previous) | played;
+        const auto sampleTime = 1000 + i * 40;
+        presses.press(physical & ~previous, sampleTime);
+        const Keys wanted = presses.output(physical, sampleTime, true);
+        assert((wanted & ~bit(Power)) == 0);
+        if (wanted & ~sent) ++clicks;
+        previous = physical;
+        sent = wanted;
+    }
+    assert(clicks == 2);
 }

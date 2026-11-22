@@ -29,6 +29,25 @@ inline Keys decode(const std::uint8_t* raw, std::size_t size, Keys previous) {
     return keys;
 }
 
+struct GamePresses {
+    std::uint64_t upUntil = 0, downUntil = 0, powerUntil = 0;
+    void press(Keys down, std::uint64_t now) {
+        if (down & bit(PickUp)) upUntil = now + 24;
+        if (down & bit(PickDown)) downUntil = now + 24;
+        // Preserve quick lifts that cross both thresholds between game frames.
+        if (down & bit(Power)) powerUntil = now + 90;
+    }
+    Keys output(Keys held, std::uint64_t now, bool native) const {
+        if (now < powerUntil) held |= bit(Power);
+        // The native adapter handles the strings, strum, menu buttons and whammy.
+        // The mapper supplements only the calibrated Star Power gesture.
+        if (native) return held & bit(Power);
+        if (now < upUntil) held |= bit(PickUp) | bit(MenuUp);
+        if (now < downUntil) held |= bit(PickDown) | bit(MenuDown);
+        return held;
+    }
+};
+
 // Legacy mouse mode responds to side-to-side strokes. Each stroke requires
 // actual bar movement and is wide enough to register even on a shallow bend.
 struct WhammyMotion {

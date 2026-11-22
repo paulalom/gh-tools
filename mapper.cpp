@@ -186,11 +186,11 @@ void run(Mapper& mapper) {
     };
     Keys physical = 0, suppress = 0;
     bool wasFocused = false;
-    ULONGLONG upUntil = 0, downUntil = 0, powerUntil = 0;
+    GamePresses presses;
     auto releaseKeys = [&] {
         output.apply(0, mapper, game);
         motion = {};
-        upUntil = downUntil = powerUntil = 0;
+        presses = {};
     };
     while (!mapper.stop) {
         ComPtr<IGameInputDevice> device;
@@ -207,7 +207,7 @@ void run(Mapper& mapper) {
             current = device;
             physical = suppress = 0;
         }
-        if (!focused || !device || native) releaseKeys();
+        if (!focused || !device) releaseKeys();
         if (focused != wasFocused) {
             if (!focused) songEvent(32);
             if (focused) ++mapper.gameFocuses;
@@ -225,12 +225,8 @@ void run(Mapper& mapper) {
         else if (mapper.status != Status::Blocked) mapper.status = Status::Ready;
 
         auto apply = [&] {
-            if (!focused || native) return;
-            const auto now = GetTickCount64();
-            Keys wanted = physical & ~suppress;
-            if (now < upUntil) wanted |= bit(PickUp) | bit(MenuUp);
-            if (now < downUntil) wanted |= bit(PickDown) | bit(MenuDown);
-            if (now < powerUntil) wanted |= bit(Power);
+            if (!focused) return;
+            const Keys wanted = presses.output(physical & ~suppress, GetTickCount64(), native);
             mapper.presses += output.apply(wanted, mapper, game);
         };
         // Walk the input history so even a strum between two polls is preserved.
@@ -266,10 +262,7 @@ void run(Mapper& mapper) {
             if (focused) {
                 if (down & (bit(Back) | bit(Start))) songEvent(32);
                 if (down & (bit(PickUp) | bit(PickDown))) songEvent(keys & 31);
-                if (down & bit(PickUp)) upUntil = GetTickCount64() + 24;
-                if (down & bit(PickDown)) downUntil = GetTickCount64() + 24;
-                // A quick lift can cross both thresholds in a single batch of reports.
-                if (down & bit(Power)) powerUntil = GetTickCount64() + 90;
+                presses.press(down, GetTickCount64());
                 apply();
             }
         }
