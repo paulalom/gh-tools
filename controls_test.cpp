@@ -45,19 +45,19 @@ int main() {
     assert(motion.movement(7, 0) == 0);
     const int shallow = motion.movement(30, 1);
     assert(shallow >= 62 && motion.movement(30, 2) == shallow); // Retry an unsent stroke.
-    motion.accept(30, 2);
+    motion.accept(shallow, 30, 2);
     assert(motion.movement(37, 15) == 0);
     assert(motion.movement(30, 60) == 0); // Brief excursion returned before the next sample.
     int travel = shallow;
     unsigned now = 100;
-    for (unsigned depth : {30u, 115u, 154u, 255u, 154u, 115u, 30u}) {
+    for (unsigned depth : {30u, 37u, 44u, 37u, 30u, 115u, 122u, 115u, 154u, 255u, 154u, 115u, 30u}) {
         const int step = motion.movement(depth, now);
         if (depth != motion.sentDepth) {
-            assert(depth > motion.sentDepth ? step > 0 : step < 0);
+            assert(step >= 62 || step <= -62);
             travel += step;
-            motion.accept(depth, now);
+            motion.accept(step, depth, now);
         }
-        assert(travel == WhammyMotion::position(depth));
+        assert(travel == motion.offset && travel >= 0 && travel <= 96);
         // Even with sensor noise, thousands of polls on a held note stay quiet.
         for (unsigned i = 0; i < 2000; ++i) {
             const unsigned noisy = depth - i % 4;
@@ -66,11 +66,17 @@ int main() {
         now += 4000;
     }
     assert(motion.movement(0, now) == -travel);
-    motion.accept(0, now);
+    motion.accept(-travel, 0, now);
     assert(motion.movement(0, now + 1000) == 0);
-    assert(motion.movement(WhammyMotion::start, now + 1000) >= 62);
-    motion.accept(WhammyMotion::start, now + 1000);
-    assert(motion.movement(0, now + 1001) == -WhammyMotion::position(WhammyMotion::start));
+    const int initial = motion.movement(WhammyMotion::start, now + 1000);
+    assert(initial >= 62);
+    motion.accept(initial, WhammyMotion::start, now + 1000);
+    assert(motion.movement(0, now + 1001) == -initial);
+    const int backToOrigin = motion.movement(20, now + 1100);
+    assert(backToOrigin == -initial);
+    motion.accept(backToOrigin, 20, now + 1100);
+    assert(motion.movement(0, now + 1200) == 0);
+    assert(motion.movement(20, now + 1300) >= 62); // A release at the origin rearms the next press.
     const INPUT lift = makeInput(Power, true), lower = makeInput(Power, false);
     assert(lift.type == INPUT_MOUSE && lift.mi.dwFlags == MOUSEEVENTF_MIDDLEDOWN);
     assert(lower.type == INPUT_MOUSE && lower.mi.dwFlags == MOUSEEVENTF_MIDDLEUP);

@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <tlhelp32.h>
 #include <msi.h>
 #include <GameInput.h>
 #include <wrl/client.h>
@@ -20,7 +21,7 @@
 using Microsoft::WRL::ComPtr;
 using namespace gh3;
 constexpr wchar_t title[] = L"Riffmaster for Guitar Hero III";
-enum class Status { Waiting, Background, Ready, Blocked };
+enum class Status { Waiting, Background, Ready, Native, Blocked };
 
 struct Mapper {
     std::wstring gamePath;
@@ -50,7 +51,8 @@ void CALLBACK deviceChanged(GameInputCallbackToken, void* context, IGameInputDev
 
 class ForegroundGame {
 public:
-    explicit ForegroundGame(const std::wstring& path) : gamePath(path) {}
+    explicit ForegroundGame(const std::wstring& path) : gamePath(path),
+        gameDir(path.substr(0, path.find_last_of(L"\\/") + 1)) {}
     bool active() {
         HWND window = GetForegroundWindow();
         DWORD pid = 0;
@@ -82,6 +84,29 @@ public:
         GetWindowThreadProcessId(target, &pid);
         return matches && pid == lastPid;
     }
+    bool usesNativeGuitar() {
+        const auto now = GetTickCount64();
+        if (nativePid == lastPid && (nativeKnown || now < nextCheck)) return nativeGuitar;
+        nativePid = lastPid;
+        nativeKnown = nativeGuitar = false;
+        nextCheck = now + 1000;
+        // Installing the adapter while GH3 is open takes effect at the next launch.
+        // Check the library actually in use before retiring keyboard/mouse input.
+        HANDLE modules = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, lastPid);
+        if (modules == INVALID_HANDLE_VALUE) return false;
+        MODULEENTRY32W module{};
+        module.dwSize = sizeof(module);
+        for (BOOL ok = Module32FirstW(modules, &module); ok; ok = Module32NextW(modules, &module)) {
+            if (_wcsicmp(module.szModule, L"xinput1_3.dll") != 0) continue;
+            nativeKnown = true;
+            nativeGuitar = _wcsicmp(module.szExePath, (gameDir + L"xinput1_3.dll").c_str()) == 0
+                && GetPrivateProfileIntW(L"overrides", L"force_gh_guitar", 0,
+                                         (gameDir + L"input_config.ini").c_str()) != 0;
+            if (nativeGuitar) break;
+        }
+        CloseHandle(modules);
+        return nativeGuitar;
+    }
     int inwardDirection() const {
         POINT point{};
         RECT client{};
@@ -91,6 +116,10 @@ public:
     }
 private:
     const std::wstring& gamePath;
+    const std::wstring gameDir;
+    DWORD nativePid = 0;
+    bool nativeKnown = false, nativeGuitar = false;
+    ULONGLONG nextCheck = 0;
     DWORD lastPid = 0;
     HWND lastWindow = nullptr;
     bool matches = false;
@@ -170,6 +199,7 @@ void run(Mapper& mapper) {
             device = mapper.guitar;
         }
         bool focused = game.active();
+        const bool native = focused && game.usesNativeGuitar();
         if (device.Get() != current.Get()) {
             if (current) songEvent(32);
             releaseKeys();
@@ -177,7 +207,7 @@ void run(Mapper& mapper) {
             current = device;
             physical = suppress = 0;
         }
-        if (!focused || !device) releaseKeys();
+        if (!focused || !device || native) releaseKeys();
         if (focused != wasFocused) {
             if (!focused) songEvent(32);
             if (focused) ++mapper.gameFocuses;
@@ -191,10 +221,11 @@ void run(Mapper& mapper) {
             continue;
         }
         if (!focused) mapper.status = Status::Background;
+        else if (native) mapper.status = Status::Native;
         else if (mapper.status != Status::Blocked) mapper.status = Status::Ready;
 
         auto apply = [&] {
-            if (!focused) return;
+            if (!focused || native) return;
             const auto now = GetTickCount64();
             Keys wanted = physical & ~suppress;
             if (now < upUntil) wanted |= bit(PickUp) | bit(MenuUp);
@@ -243,18 +274,18 @@ void run(Mapper& mapper) {
             }
         }
         apply();
-        if (focused && cursor) {
+        if (focused && !native && cursor) {
             const auto now = GetTickCount64();
             const int step = motion.movement(depth, now);
             if (step) {
                 if (game.active() && game.receivesMouse()) {
-                    if (!motion.sentDepth) motion.direction = game.inwardDirection();
+                    if (!motion.offset) motion.direction = game.inwardDirection();
                     INPUT event{};
                     event.type = INPUT_MOUSE;
                     event.mi.dx = step * motion.direction;
                     event.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE;
                     if (SendInput(1, &event, sizeof(event)) == 1) {
-                        motion.accept(depth, now);
+                        motion.accept(step, depth, now);
                         ++mapper.whammyMoves;
                     } else ++mapper.rejectedBatches;
                 } else motion = {};
@@ -297,6 +328,7 @@ LRESULT CALLBACK windowProc(HWND window, UINT message, WPARAM wp, LPARAM lp) {
             switch (mapper->status.load()) {
             case Status::Background: state = L"Guitar connected. Switch to GH3 to play."; break;
             case Status::Ready: state = L"Active in Guitar Hero III"; break;
+            case Status::Native: state = L"GH3 is using native guitar input"; break;
             case Status::Blocked: state = L"Windows blocked input. Use the same privilege level as GH3."; break;
             default: break;
             }
