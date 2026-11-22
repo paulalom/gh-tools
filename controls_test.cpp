@@ -41,39 +41,36 @@ int main() {
     assert(decode(packet.data(), 4, both) == 0);
     WhammyMotion motion;
     assert(motion.movement(240, 0) == 0);
-    motion.accept(0, 0, 0);
-    assert(motion.movement(2, 0) == 0);
+    assert(motion.movement(0, 0) == 0);
+    assert(motion.movement(7, 0) == 0);
     const int shallow = motion.movement(30, 1);
-    assert(shallow >= 62 && motion.movement(3, 1) >= 62);
-    motion.accept(-shallow, 30, 1); // Pointer started on the right.
-    assert(motion.movement(30, 40) == 0);
-    assert(motion.movement(255, 40) == shallow); // Deeper press takes effect immediately.
-    motion.accept(shallow, 255, 40);
-    assert(motion.movement(255, 71) == 0 && motion.movement(255, 72) == 96);
-    motion.accept(96, 255, 72);
-    assert(motion.movement(0, 73) == -96);
-    motion.accept(-96, 0, 73);
-    assert(motion.offset == 0 && motion.movement(0, 1000) == 0);
-
-    // Actual intermediate readings from a physical sweep. Across a hold, total
-    // mouse travel should follow the sensor, including below its first quarter.
-    for (unsigned depth : {10u, 30u, 64u, 115u, 154u, 192u, 255u}) {
-        WhammyMotion held;
-        held.accept(0, 0, 0);
-        unsigned travel = 0;
-        constexpr unsigned elapsed = 16000;
-        for (unsigned ms = 0; ms < elapsed; ms += 2) {
-            const int step = held.movement(depth, ms);
-            if (!step) continue;
-            const unsigned distance = static_cast<unsigned>(step < 0 ? -step : step);
-            assert(distance >= 62 && distance <= 96);
-            travel += distance;
-            held.accept(step, depth, ms);
-            assert(held.offset >= 0 && held.offset <= 96);
+    assert(shallow >= 62 && motion.movement(30, 2) == shallow); // Retry an unsent stroke.
+    motion.accept(30, 2);
+    assert(motion.movement(37, 15) == 0);
+    assert(motion.movement(30, 60) == 0); // Brief excursion returned before the next sample.
+    int travel = shallow;
+    unsigned now = 100;
+    for (unsigned depth : {30u, 115u, 154u, 255u, 154u, 115u, 30u}) {
+        const int step = motion.movement(depth, now);
+        if (depth != motion.sentDepth) {
+            assert(depth > motion.sentDepth ? step > 0 : step < 0);
+            travel += step;
+            motion.accept(depth, now);
         }
-        const unsigned expected = elapsed * 3 * (depth - WhammyMotion::rest) / (255 - WhammyMotion::rest);
-        assert(travel >= expected * 94 / 100 && travel <= expected + 96);
+        assert(travel == WhammyMotion::position(depth));
+        // Even with sensor noise, thousands of polls on a held note stay quiet.
+        for (unsigned i = 0; i < 2000; ++i) {
+            const unsigned noisy = depth - i % 4;
+            assert(motion.movement(noisy, now + 2 * i) == 0);
+        }
+        now += 4000;
     }
+    assert(motion.movement(0, now) == -travel);
+    motion.accept(0, now);
+    assert(motion.movement(0, now + 1000) == 0);
+    assert(motion.movement(WhammyMotion::start, now + 1000) >= 62);
+    motion.accept(WhammyMotion::start, now + 1000);
+    assert(motion.movement(0, now + 1001) == -WhammyMotion::position(WhammyMotion::start));
     const INPUT lift = makeInput(Power, true), lower = makeInput(Power, false);
     assert(lift.type == INPUT_MOUSE && lift.mi.dwFlags == MOUSEEVENTF_MIDDLEDOWN);
     assert(lower.type == INPUT_MOUSE && lower.mi.dwFlags == MOUSEEVENTF_MIDDLEUP);

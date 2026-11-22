@@ -82,12 +82,12 @@ public:
         GetWindowThreadProcessId(target, &pid);
         return matches && pid == lastPid;
     }
-    int inwardStroke(int width) const {
+    int inwardDirection() const {
         POINT point{};
         RECT client{};
         if (GetCursorPos(&point) && ScreenToClient(lastWindow, &point) && GetClientRect(lastWindow, &client)
-                && point.x > client.right / 2) return -width;
-        return width;
+                && point.x > client.right / 2) return -1;
+        return 1;
     }
 private:
     const std::wstring& gamePath;
@@ -245,19 +245,20 @@ void run(Mapper& mapper) {
         apply();
         if (focused && cursor) {
             const auto now = GetTickCount64();
-            int step = motion.movement(depth, now);
-            if (!step) motion.accept(0, depth, now);
-            else if (game.active() && game.receivesMouse()) {
-                if (!motion.offset) step = game.inwardStroke(step);
-                INPUT event{};
-                event.type = INPUT_MOUSE;
-                event.mi.dx = step;
-                event.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE;
-                if (SendInput(1, &event, sizeof(event)) == 1) {
-                    motion.accept(step, depth, now);
-                    ++mapper.whammyMoves;
-                } else ++mapper.rejectedBatches;
-            } else motion = {};
+            const int step = motion.movement(depth, now);
+            if (step) {
+                if (game.active() && game.receivesMouse()) {
+                    if (!motion.sentDepth) motion.direction = game.inwardDirection();
+                    INPUT event{};
+                    event.type = INPUT_MOUSE;
+                    event.mi.dx = step * motion.direction;
+                    event.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_MOVE_NOCOALESCE;
+                    if (SendInput(1, &event, sizeof(event)) == 1) {
+                        motion.accept(depth, now);
+                        ++mapper.whammyMoves;
+                    } else ++mapper.rejectedBatches;
+                } else motion = {};
+            }
         }
         Sleep(focused ? 2 : 12);
     }
