@@ -37,8 +37,20 @@ namespace GH3Singalong {
                 new Note(3000, 4), new Note(4000, 8), new Note(5000, 16), new Note(6000, 2) };
             for (int frame = 355; frame < 377; ++frame) scoreFrames[frame] = -1;
             var replay = ReplayFeedback.Match(scoreFrames, replayInputs);
-            Check(replay.Count(m => m.Hit) == 4, "Score jumps must match one strum each");
-            Check(replay.Count(m => !m.Hit) == 1 && replay.Last().Frets == 16, "A clear miss gets red and unreadable footage stays unmarked");
+            Check(replay.Count == replayInputs.Length && replay.Count(m => m.Hit) == 4, "Every strum gets a ring and each score jump matches once");
+            Check(replay.Count(m => !m.Hit && m.Verified) == 1 && !replay.Last().Verified,
+                "A steady score confirms a miss. An unreadable score still gets a ring.");
+            var unreadable = Enumerable.Repeat(-1, 90).ToArray();
+            var lowerDigits = Enumerable.Range(0, 90).Select(frame => frame < 65 ? 9950 : 0).ToArray();
+            var wrapped = ReplayFeedback.Match(unreadable, new[] { new Note(1000, 1) }, lowerDigits);
+            Check(wrapped.Count == 1 && wrapped[0].Hit, "Visible suffix scores a hit even across a carry");
+            var flashes = new byte[90];
+            flashes[65] = flashes[66] = 2;
+            var flashHit = ReplayFeedback.Match(unreadable, new[] { new Note(1000, 3) }, flashes: flashes).Single();
+            Check(flashHit.Hit && flashHit.Verified, "New hit flash on the highest fret recovers an unreadable score");
+            flashes[62] = flashes[63] = flashes[64] = 2;
+            var sustained = ReplayFeedback.Match(unreadable, new[] { new Note(1000, 3) }, flashes: flashes).Single();
+            Check(!sustained.Hit && !sustained.Verified, "A flash already on the fret does not score another hit");
             var lrc = new TimedLyrics("[offset:100]\n[00:01.50][00:03.500]First\n[00:05.0]\n[00:06]Last");
             Check(lrc.Count == 4 && lrc.At(1399) == "" && lrc.At(1400) == "First" && lrc.At(5000) == "" &&
                 lrc.At(5900) == "Last" && lrc.At(16000) == "", "LRC start/stop, precision, repeat or offset");

@@ -183,8 +183,9 @@ namespace GH3Singalong {
                     FinishEncoder(final, final.StandardError.ReadToEndAsync());
                 }
                 File.Move(Path.Combine(work, "annotated.mp4"), destination);
+                int unverified = marks.Count(m => !m.Verified);
                 return destination + (soundAvailable ? "" : "\nGame audio unavailable.") +
-                    (marks.Count > 0 || inputs.Length == 0 ? "" : "\nCouldn't read enough of the game's score to mark hits.");
+                    (unverified == 0 ? "" : "\nRed rings include " + unverified + " strum(s) with an unclear result.");
             } catch (Exception e) {
                 // Keep any recording on disk when an encode or export is interrupted.
                 if (rendered > 0) throw new IOException(e.Message + "\nRecording files: " + work, e);
