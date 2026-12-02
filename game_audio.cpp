@@ -32,7 +32,8 @@ public:
 };
 
 using Receive = void (__stdcall *)(const short*, int, DWORD, int);
-static HRESULT listen(DWORD pid, HANDLE stop, Receive receive) {
+using ReceiveStereo = BOOL (__stdcall *)(const void*, int, UINT64, int);
+static HRESULT listen(DWORD pid, HANDLE stop, Receive receive, ReceiveStereo stereoReceive) {
     AUDIOCLIENT_ACTIVATION_PARAMS params{};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
     params.ProcessLoopbackParams.TargetProcessId = pid;
@@ -63,16 +64,25 @@ static HRESULT listen(DWORD pid, HANDLE stop, Receive receive) {
     handles[1] = packets.value;
     std::array<short, 4096> mono{};
     int sum = 0, phase = 0;
+    bool streaming = true;
     LARGE_INTEGER frequency{};
     QueryPerformanceFrequency(&frequency);
-    while (WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+    while (streaming && WaitForMultipleObjects(2, handles, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
         UINT32 frames = 0;
         while (SUCCEEDED(hr = capture->GetNextPacketSize(&frames)) && frames) {
             BYTE* bytes = nullptr; DWORD flags = 0; UINT64 qpc = 0;
             if (FAILED(hr = capture->GetBuffer(&bytes, &frames, &flags, nullptr, &qpc))) break;
             bool gap = (flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY) != 0;
-            if (gap) { sum = 0; phase = 0; }
             LARGE_INTEGER counter{}; QueryPerformanceCounter(&counter);
+            if (stereoReceive) {
+                if ((flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || !qpc)
+                    qpc = static_cast<UINT64>(counter.QuadPart * 10000000.0 / frequency.QuadPart) -
+                          static_cast<UINT64>(frames) * 10000000 / 44100;
+                streaming = stereoReceive((flags & AUDCLNT_BUFFERFLAGS_SILENT) ? nullptr : bytes, frames, qpc, gap ? 1 : 0);
+                if (FAILED(hr = capture->ReleaseBuffer(frames)) || !streaming) break;
+                continue;
+            }
+            if (gap) { sum = 0; phase = 0; }
             const double lag = counter.QuadPart * 1000.0 / frequency.QuadPart - qpc / 10000.0;
             DWORD packetStart = GetTickCount() - static_cast<DWORD>(std::clamp(lag, 0.0, 2000.0));
             if ((flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR) || !qpc) packetStart = GetTickCount() - frames * 1000 / 44100;
@@ -98,7 +108,16 @@ extern "C" __declspec(dllexport) HRESULT __stdcall ListenToGame(DWORD pid, HANDL
     if (!pid || !stop || !receive) return E_INVALIDARG;
     HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (FAILED(hr)) return hr;
-    hr = listen(pid, stop, receive);
+    hr = listen(pid, stop, receive, nullptr);
+    CoUninitialize();
+    return hr;
+}
+
+extern "C" __declspec(dllexport) HRESULT __stdcall ListenToGameStereo(DWORD pid, HANDLE stop, ReceiveStereo receive) {
+    if (!pid || !stop || !receive) return E_INVALIDARG;
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(hr)) return hr;
+    hr = listen(pid, stop, nullptr, receive);
     CoUninitialize();
     return hr;
 }

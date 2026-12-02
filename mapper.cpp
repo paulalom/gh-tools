@@ -6,6 +6,7 @@
 #include <GameInput.h>
 #include <wrl/client.h>
 #include <mmsystem.h>
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
@@ -189,9 +190,21 @@ void run(Mapper& mapper) {
     GameControls output;
     WhammyMotion motion;
     unsigned depth = 0;
-    auto songEvent = [&](WPARAM event) {
+    auto songEvent = [&](WPARAM event, Keys down = 0, std::uint64_t timestamp = 0) {
         HWND lyrics = FindWindowW(nullptr, L"GH3 Singalong input");
-        if (lyrics) PostMessageW(lyrics, WM_APP + 74, event, static_cast<LPARAM>(GetTickCount()));
+        if (!lyrics) return;
+        PostMessageW(lyrics, WM_APP + 74, event, static_cast<LPARAM>(GetTickCount()));
+        if (down) {
+            const auto latest = mapper.api->GetCurrentTimestamp();
+            const auto age = timestamp < latest ? latest - timestamp : 0;
+            LARGE_INTEGER now{}, frequency{};
+            QueryPerformanceCounter(&now);
+            QueryPerformanceFrequency(&frequency);
+            const auto at = static_cast<std::int64_t>(now.QuadPart * 10000000.0 / frequency.QuadPart)
+                - static_cast<std::int64_t>(std::min<std::uint64_t>(age, 1000000)) * 10;
+            const auto strum = event | ((down & bit(PickUp)) ? 32 : 64);
+            PostMessageW(lyrics, WM_APP + 75, strum, static_cast<LPARAM>(at));
+        }
     };
     Keys physical = 0, suppress = 0;
     bool wasFocused = false;
@@ -271,7 +284,7 @@ void run(Mapper& mapper) {
             physical = keys;
             if (focused) {
                 if (down & (bit(Back) | bit(Start))) songEvent(32);
-                if (down & (bit(PickUp) | bit(PickDown))) songEvent(keys & 31);
+                if (down & (bit(PickUp) | bit(PickDown))) songEvent(keys & 31, down, reading->GetTimestamp());
                 presses.press(down, GetTickCount64());
                 apply();
             }

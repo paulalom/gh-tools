@@ -75,6 +75,8 @@ namespace GH3Singalong {
                         if (owner.audio.Status < 0) owner.clock.Strum(unchecked((int)m.LParam.ToInt64()), mask);
                     }
                 }
+                if (m.Msg == 0x8000 + 75 && owner.replay != null && owner.GameWindow() == owner.recordedWindow)
+                    owner.replay.AddStrum(m.LParam.ToInt64(), (int)m.WParam.ToInt64());
                 base.WndProc(ref m);
             }
         }
@@ -105,6 +107,9 @@ namespace GH3Singalong {
         int trim, strums, lastReport;
         int previousKeys;
         bool hadFocus;
+        ReplayCapture replay;
+        IntPtr recordedWindow;
+        readonly ToolStripMenuItem replayStatus = new ToolStripMenuItem("F10 to record a replay in GH3") { Enabled = false };
         void SelectTrack(MusicTrack track) {
             if (selected == track) return;
             if (selected != null) trims[selected.Id] = trim;
@@ -129,6 +134,7 @@ namespace GH3Singalong {
             menu.Items.Add("Listening for GH3 music").Enabled = false;
             menu.Items.Add("F8 at the first note for manual Jonas sync").Enabled = false;
             menu.Items.Add("F6 earlier / F7 later by 0.25 seconds").Enabled = false;
+            menu.Items.Add(replayStatus);
             menu.Items.Add("Exit lyrics", null, (s, e) => ExitThread());
             tray = new NotifyIcon { Icon = SystemIcons.Application, Text = "Guitar Hero III sing-along lyrics", ContextMenuStrip = menu, Visible = true };
             timer.Interval = 40; timer.Tick += Tick; timer.Start();
@@ -147,9 +153,33 @@ namespace GH3Singalong {
         }
         void Reset() { audio.Reset(); previousAudio = null; clock.Reset(); if (caption.Visible) caption.Hide(); }
         void Pause() { audio.Reset(); previousAudio = null; clock.Pause(Environment.TickCount); if (caption.Visible) caption.Hide(); }
+        void ToggleReplay(IntPtr window) {
+            if (replay != null) {
+                replay.Stop();
+                return;
+            }
+            try {
+                recordedWindow = window;
+                replay = new ReplayCapture(window, lastPid, Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Replays"));
+                replayStatus.Text = "Recording replay · F10 to save";
+                tray.ShowBalloonTip(2000, "GH3 replay", "Recording GH3 and guitar strums. Press F10 to stop.", ToolTipIcon.Info);
+            } catch (Exception e) { tray.ShowBalloonTip(6000, "GH3 replay failed", e.Message, ToolTipIcon.Error); }
+        }
+        void UpdateReplay(IntPtr window) {
+            if (replay == null) return;
+            if (window != recordedWindow) replay.Stop();
+            if (replay.Completion.IsCompleted) {
+                try { tray.ShowBalloonTip(5000, "GH3 replay saved", replay.Completion.GetAwaiter().GetResult(), ToolTipIcon.Info); }
+                catch (Exception e) { tray.ShowBalloonTip(6500, "GH3 replay failed", e.Message, ToolTipIcon.Error); }
+                replay = null;
+                recordedWindow = IntPtr.Zero;
+                replayStatus.Text = "F10 to record a replay in GH3";
+            } else if (!replay.Recording) replayStatus.Text = "Saving replay…";
+        }
         void Tick(object sender, EventArgs e) {
             var hwnd = GameWindow();
             int now = Environment.TickCount;
+            UpdateReplay(hwnd);
             audio.Tick(hwnd == IntPtr.Zero ? 0 : lastPid, now);
             if (unchecked(now - lastReport) >= 500 || lastReport == 0) {
                 lastReport = now;
@@ -160,13 +190,15 @@ namespace GH3Singalong {
                 SetProp(receiver.Handle, "GH3.AudioStatus", new IntPtr(audio.Status));
                 SetProp(receiver.Handle, "GH3.AudioWindows", new IntPtr(audio.WindowsRead));
                 SetProp(receiver.Handle, "GH3.LineVisible", new IntPtr(caption.Visible ? 1 : 0));
+                SetProp(receiver.Handle, "GH3.ReplayState", new IntPtr(replay == null ? 0 : replay.Recording ? 1 : 2));
             }
             if (hwnd == IntPtr.Zero) { if (hadFocus) Pause(); hadFocus = false; displayMs = 0; return; }
             int keys = 0;
-            int[] listen = { 0x75, 0x76, 0x77, 0x1b, 0x78 }; // F6, F7, F8, Escape, F9
+            int[] listen = { 0x75, 0x76, 0x77, 0x1b, 0x78, 0x79 }; // F6, F7, F8, Escape, F9, F10
             for (int i = 0; i < listen.Length; i++) if (GetAsyncKeyState(listen[i]) < 0) keys |= 1 << i;
             int down = hadFocus ? keys & ~previousKeys : 0;
             previousKeys = keys; hadFocus = true;
+            if ((down & 32) != 0) ToggleReplay(hwnd);
             if ((down & 8) != 0) Pause();
             if ((down & 16) != 0) Reset();
             if ((down & 4) != 0) clock.StartAtFirstNote(now);
@@ -199,6 +231,12 @@ namespace GH3Singalong {
             caption.Render(area, text);
         }
         protected override void ExitThreadCore() {
+            if (replay != null) {
+                replay.Stop();
+                try { replay.Completion.GetAwaiter().GetResult(); }
+                catch (IOException) { }
+                catch (ExternalException) { }
+            }
             timer.Stop(); audio.Dispose(); timer.Dispose(); receiver.DestroyHandle(); tray.Dispose(); menu.Dispose(); caption.Dispose();
             base.ExitThreadCore();
         }

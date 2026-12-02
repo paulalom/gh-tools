@@ -20,10 +20,13 @@ namespace GH3Singalong {
             uint x = a ^ b;
             return Bits[x & 255] + Bits[(x >> 8) & 255] + Bits[(x >> 16) & 255] + Bits[x >> 24];
         }
-        internal static uint[] Print(short[] samples) {
-            var exe = (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')
+        internal static string FindFFmpeg() {
+            return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';')
                 .Select(p => p.Trim().Trim('"')).Where(p => p.Length > 0 && Path.IsPathRooted(p))
                 .Select(p => Path.Combine(p, "ffmpeg.exe")).FirstOrDefault(File.Exists);
+        }
+        internal static uint[] Print(short[] samples) {
+            var exe = FindFFmpeg();
             if (exe == null) throw new IOException("FFmpeg was not found on PATH.");
             var info = new ProcessStartInfo(exe,
                 "-nostdin -hide_banner -loglevel error -f s16le -ar 11025 -ac 1 -i pipe:0 -f chromaprint -fp_format raw pipe:1") {
