@@ -203,15 +203,19 @@ namespace GH3Singalong {
                 ass.WriteLine("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding");
                 ass.WriteLine("Style: Ring,Segoe UI,14,&H00FFFFFF,&H00FFFFFF,&H00090B0F,&H00090B0F,-1,0,0,0,100,100,0,0,1,3,0,7,0,0,0,1\n");
                 ass.WriteLine("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text");
+                if (marks.Count == 0) return;
                 for (int lane = 0; lane < 5; ++lane) {
                     int x = 640 + (lane - 2) * 102 - 48;
+                    // ASS alpha is inverted. E6 is the nearest byte to 90% transparent.
+                    ass.WriteLine("Dialogue: 0,0:00:00.00,{0},Ring,,0,0,0,,{{\\an7\\pos({1},611)\\bord0\\1a&HE6&\\p1}}{2}",
+                        Time(duration), x, Ring());
                     var laneMarks = marks.Where(m => (m.Frets & (1 << lane)) != 0 || (m.Frets == 0 && lane == 2)).ToArray();
                     for (int i = 0; i < laneMarks.Length; ++i) {
                         var m = laneMarks[i];
                         int end = Math.Min(duration, m.Time + 200);
                         if (i + 1 < laneMarks.Length) end = Math.Min(end, laneMarks[i + 1].Time);
                         if (Time(end) == Time(m.Time)) continue;
-                        ass.WriteLine("Dialogue: 0,{0},{1},Ring,,0,0,0,,{{\\an7\\pos({2},611)\\1c&H{3}&\\p1}}{4}",
+                        ass.WriteLine("Dialogue: 1,{0},{1},Ring,,0,0,0,,{{\\an7\\pos({2},611)\\1c&H{3}&\\p1}}{4}",
                             Time(m.Time), Time(end), x, m.Hit ? "67F061" : "5C4DFF", Ring());
                     }
                 }
