@@ -21,9 +21,9 @@ cl /nologo /O2 /MT /EHsc /std:c++17 /W4 /LD "%~dp0game_audio.cpp" /Fe:GH3Audio.d
 if errorlevel 1 exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /permissive- /utf-8 /W4 /LD "%~dp0replay_video.cpp" /Fe:GH3Replay.dll /link d3d11.lib dxgi.lib windowsapp.lib user32.lib
 if errorlevel 1 exit /b 1
-"%csc%" /nologo /optimize+ /platform:x64 /target:winexe /out:GH3Lyrics.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0AudioRecognition.cs" "%~dp0MusicCatalog.cs" "%~dp0Replay.cs"
+"%csc%" /nologo /optimize+ /platform:x64 /target:winexe /out:GH3Lyrics.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0AudioRecognition.cs" "%~dp0MusicCatalog.cs" "%~dp0Replay.cs" "%~dp0ReplayFeedback.cs"
 if errorlevel 1 exit /b 1
-"%csc%" /nologo /optimize+ /platform:x64 /target:exe /main:GH3Singalong.LyricsTests /out:lyrics_test.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0LyricsTests.cs" "%~dp0AudioRecognition.cs" "%~dp0MusicCatalog.cs" "%~dp0Replay.cs"
+"%csc%" /nologo /optimize+ /platform:x64 /target:exe /main:GH3Singalong.LyricsTests /out:lyrics_test.exe /r:System.Web.Extensions.dll "%~dp0SongTiming.cs" "%~dp0Singalong.cs" "%~dp0LyricsTests.cs" "%~dp0AudioRecognition.cs" "%~dp0MusicCatalog.cs" "%~dp0Replay.cs" "%~dp0ReplayFeedback.cs"
 if errorlevel 1 exit /b 1
 lyrics_test.exe
 set "result=%errorlevel%"

@@ -155,9 +155,20 @@ namespace GH3Singalong {
                 }
                 var captureEnd = videoStart + rendered * Second / Fps;
                 var events = strums.Where(s => s.Key >= videoStart && s.Key < captureEnd).OrderBy(s => s.Key).ToArray();
-                var overlay = new ReplayTimeline(width, height, rendered / (double)Fps);
-                overlay.Write(work, videoStart, events);
-                File.Copy(Path.Combine(work, "strums.csv"), Path.ChangeExtension(destination, ".csv"));
+                var inputs = new Note[events.Length];
+                using (var csv = new StreamWriter(Path.ChangeExtension(destination, ".csv"), false, new UTF8Encoding(false))) {
+                    csv.WriteLine("video_ms,direction,frets");
+                    for (int i = 0; i < events.Length; ++i) {
+                        int at = (int)Math.Round((events[i].Key - videoStart) / 10000.0);
+                        int mask = events[i].Value & 31;
+                        var frets = new string("GRYBO".Where((c, lane) => (mask & (1 << lane)) != 0).ToArray());
+                        csv.WriteLine("{0},{1},{2}", at, (events[i].Value & 32) != 0 ? "up" : "down",
+                                      frets.Length == 0 ? "open" : frets);
+                        inputs[i] = new Note(at, mask);
+                    }
+                }
+                var marks = ReplayFeedback.Analyze(ffmpeg, Path.Combine(work, "video.mp4"), width, height, inputs);
+                ReplayFeedback.Write(Path.Combine(work, "overlay.ass"), marks, rendered * 1000 / Fps);
                 var soundInput = soundAvailable ? " -f s16le -ac 2 -ar 44100 -i sound.pcm -map 0:v:0 -map 1:a:0" : "";
                 string soundFilter = "";
                 if (soundAvailable) {
@@ -167,13 +178,13 @@ namespace GH3Singalong {
                         : " -af adelay=" + Math.Round(offset * SampleRate).ToString(CultureInfo.InvariantCulture)
                         + "S:all=1,apad -c:a aac -b:a 192k -shortest";
                 }
-                using (var final = Encode("-i video.mp4" + soundInput + " -vf pad=iw:ih+" + overlay.Band
-                    + ":0:0:color=0x10141A,ass=overlay.ass" + soundFilter
+                using (var final = Encode("-i video.mp4" + soundInput + " -vf ass=overlay.ass" + soundFilter
                     + " -c:v libx264 -preset veryfast -crf 19 -pix_fmt yuv420p -movflags +faststart annotated.mp4")) {
                     FinishEncoder(final, final.StandardError.ReadToEndAsync());
                 }
                 File.Move(Path.Combine(work, "annotated.mp4"), destination);
-                return destination + (soundAvailable ? "" : "\nGame audio unavailable.");
+                return destination + (soundAvailable ? "" : "\nGame audio unavailable.") +
+                    (marks.Count > 0 || inputs.Length == 0 ? "" : "\nCouldn't read enough of the game's score to mark hits.");
             } catch (Exception e) {
                 // Keep any recording on disk when an encode or export is interrupted.
                 if (rendered > 0) throw new IOException(e.Message + "\nRecording files: " + work, e);
@@ -189,75 +200,9 @@ namespace GH3Singalong {
                 }
                 lock (gate) { stop.Dispose(); disposed = true; }
                 if (File.Exists(destination) || rendered == 0) {
-                    foreach (string file in new[] { "video.mp4", "sound.pcm", "overlay.ass", "strums.csv", "annotated.mp4" })
+                    foreach (string file in new[] { "video.mp4", "sound.pcm", "overlay.ass", "annotated.mp4" })
                         File.Delete(Path.Combine(work, file));
                     Directory.Delete(work);
-                }
-            }
-        }
-    }
-
-    internal sealed class ReplayTimeline {
-        static readonly string[] FretColors = { "69D262", "FF625A", "F8D94C", "56B0FF", "FFA753" };
-        const double HalfSpan = 0.6;
-        readonly int width, height, left, right, now, row;
-        readonly double duration;
-        internal readonly int Band;
-
-        internal ReplayTimeline(int width, int height, double duration) {
-            this.width = width; this.height = height; this.duration = duration;
-            Band = Math.Max(108, height / 6) & ~1;
-            left = width / 8; right = width - left; now = width / 2;
-            row = Math.Max(6, Band / 9);
-        }
-        static string Time(double time) {
-            long cs = (long)Math.Round(time * 100);
-            return String.Format(CultureInfo.InvariantCulture, "{0}:{1:00}:{2:00}.{3:00}",
-                cs / 360000, (cs / 6000) % 60, (cs / 100) % 60, cs % 100);
-        }
-        static string Color(string rgb) { return rgb.Substring(4, 2) + rgb.Substring(2, 2) + rgb.Substring(0, 2); }
-        static string Position(int x, int y) { return @"\pos(" + x + "," + y + ")"; }
-        static string Move(int x, int y, int end) { return @"\move(" + x + "," + y + "," + end + "," + y + ")"; }
-        static void Event(StreamWriter ass, int layer, double start, double end, string text) {
-            if (Time(start) != Time(end))
-                ass.WriteLine("Dialogue: {0},{1},{2},Main,,0,0,0,,{3}", layer, Time(start), Time(end), text);
-        }
-        void Line(StreamWriter ass, int x, int y, int w, int h, string rgb) {
-            Event(ass, 0, 0, duration, "{\\an7" + Position(x, y) + "\\bord0\\1c&H" + Color(rgb)
-                + "&\\p1}m 0 0 l " + w + " 0 " + w + " " + h + " 0 " + h);
-        }
-        int X(double secondsFromStrum) { return now - (int)Math.Round((right - left) / (2 * HalfSpan) * secondsFromStrum); }
-        internal void Write(string folder, long zero, KeyValuePair<long,int>[] events) {
-            using (var ass = new StreamWriter(Path.Combine(folder, "overlay.ass"), false, new UTF8Encoding(false)))
-            using (var csv = new StreamWriter(Path.Combine(folder, "strums.csv"), false, new UTF8Encoding(false))) {
-                ass.WriteLine("[Script Info]\nScriptType: v4.00+\nPlayResX: " + width + "\nPlayResY: " + (height + Band) + "\nWrapStyle: 2\n");
-                ass.WriteLine("[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding");
-                ass.WriteLine("Style: Main,Segoe UI," + Math.Max(14, row + 2) + ",&H00FFFFFF,&H00FFFFFF,&H0010141A,&H0010141A,-1,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n");
-                ass.WriteLine("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text");
-                Event(ass, 2, 0, duration, "{" + Position(now, height + row) + "}STRUM NOW");
-                Event(ass, 1, 0, duration, "{" + Position(left, height + row) + "}-0.6 s");
-                Event(ass, 1, 0, duration, "{" + Position(right, height + row) + "}+0.6 s");
-                for (int f = 0; f < 5; ++f) {
-                    int y = height + (f + 2) * row + row / 2;
-                    Line(ass, left, y, right - left, 1, "39404C");
-                    Event(ass, 1, 0, duration, "{" + Position(left - row, y) + "\\1c&H" + Color(FretColors[f]) + "&}" + "GRYBO"[f]);
-                }
-                Line(ass, now, height + 2 * row, 2, Band - 3 * row, "B8C3D3");
-                csv.WriteLine("video_ms,direction,frets");
-                foreach (var strum in events) {
-                    double at = (strum.Key - zero) / (double)ReplayCapture.Second;
-                    int mask = strum.Value & 31;
-                    bool up = (strum.Value & 32) != 0;
-                    string frets = new string("GRYBO".Where((c, i) => (mask & (1 << i)) != 0).ToArray());
-                    csv.WriteLine("{0},{1},{2}", (int)Math.Round(at * 1000), up ? "up" : "down", frets.Length == 0 ? "open" : frets);
-                    double start = Math.Max(0, at - HalfSpan), end = Math.Min(duration, at + HalfSpan);
-                    int x1 = X(start - at), x2 = X(end - at);
-                    for (int f = 0; f < 5; ++f) {
-                        if ((mask & (1 << f)) == 0) continue;
-                        int y = height + (f + 2) * row + row / 2;
-                        Event(ass, 2, start, end, "{" + Move(x1, y, x2) + "\\1c&H" + Color(FretColors[f]) + "&}●");
-                    }
-                    Event(ass, 2, start, end, "{" + Move(x1, height + 8 * row, x2) + "}" + (up ? "↑" : "↓"));
                 }
             }
         }

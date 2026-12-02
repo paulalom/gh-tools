@@ -31,6 +31,14 @@ namespace GH3Singalong {
                 }
                 return 0;
             }
+            var scoreFrames = Enumerable.Range(0, 390)
+                .Select(frame => new[] { 65, 125, 185, 245 }.Count(hit => hit <= frame) * 50).ToArray();
+            var replayInputs = new[] { new Note(1000, 1), new Note(1010, 1), new Note(2000, 3),
+                new Note(3000, 4), new Note(4000, 8), new Note(5000, 16), new Note(6000, 2) };
+            for (int frame = 355; frame < 377; ++frame) scoreFrames[frame] = -1;
+            var replay = ReplayFeedback.Match(scoreFrames, replayInputs);
+            Check(replay.Count(m => m.Hit) == 4, "Score jumps must match one strum each");
+            Check(replay.Count(m => !m.Hit) == 1 && replay.Last().Frets == 16, "A clear miss gets red and unreadable footage stays unmarked");
             var lrc = new TimedLyrics("[offset:100]\n[00:01.50][00:03.500]First\n[00:05.0]\n[00:06]Last");
             Check(lrc.Count == 4 && lrc.At(1399) == "" && lrc.At(1400) == "First" && lrc.At(5000) == "" &&
                 lrc.At(5900) == "Last" && lrc.At(16000) == "", "LRC start/stop, precision, repeat or offset");
