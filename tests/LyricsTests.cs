@@ -9,9 +9,10 @@ namespace GH3Singalong {
         [STAThread]
         public static int Main(string[] args) {
             if (args.Length > 0 && args[0] == "--caption-window") {
-                using (var caption = new Caption()) {
+                using (var caption = new Caption())
+                using (var game = new Caption()) {
                     var bounds = new Rectangle(-12000, -12000, 900, 64);
-                    caption.Prepare(bounds);
+                    caption.Prepare(bounds, IntPtr.Zero);
                     var window = caption.Handle;
                     Check(caption.Visible && !caption.HasText, "The blank caption window is ready before the first line");
                     Check(caption.Bounds == bounds, "The blank caption starts at the game bounds");
@@ -19,6 +20,11 @@ namespace GH3Singalong {
                     Check(caption.HasText && caption.Handle == window, "The first line reuses the ready window");
                     caption.Render("");
                     Check(caption.Visible && !caption.HasText && caption.Handle == window, "A lyric gap keeps the caption window ready");
+                    game.Prepare(bounds, IntPtr.Zero);
+                    Check(!caption.IsAbove(game.Handle), "The simulated fullscreen window took precedence");
+                    caption.Prepare(bounds, game.Handle);
+                    Check(caption.IsAbove(game.Handle) && caption.Handle == window && !caption.HasText,
+                        "The prepared caption recovers its window order before drawing another lyric");
                 }
                 return 0;
             }
@@ -68,6 +74,23 @@ namespace GH3Singalong {
             var lrc = new TimedLyrics("[offset:100]\n[00:01.50][00:03.500]First\n[00:05.0]\n[00:06]Last");
             Check(lrc.Count == 4 && lrc.At(1399) == "" && lrc.At(1400) == "First" && lrc.At(5000) == "" &&
                 lrc.At(5900) == "Last" && lrc.At(16000) == "", "LRC start/stop, precision, repeat or offset");
+            string notePath = Path.Combine(Path.GetTempPath(), "GH3-Notes-" + Guid.NewGuid().ToString("N") + ".csv");
+            try {
+                var now = new DateTimeOffset(2026, 12, 5, 10, 0, 0, TimeSpan.FromHours(-5));
+                var notes = new NoteLog(notePath);
+                notes.Add(now, null, null, null, null);
+                notes.Add(now.AddSeconds(1), "slowride", 24001, "Replay, \"test\".mp4", 0);
+                notes.Flush();
+                Check(notes.Saved == 2 && notes.TakeError() == null, "Both note writes completed in the background");
+                var next = new NoteLog(notePath);
+                next.Add(now.AddSeconds(2), "slowride", 25001, null, null);
+                next.Flush();
+                var records = File.ReadAllLines(notePath);
+                Check(records.SequenceEqual(new[] { "recorded_at,song_id,song_ms,replay_file,replay_ms",
+                    "2026-12-05T10:00:00.0000000-05:00,,,,",
+                    "2026-12-05T10:00:01.0000000-05:00,\"slowride\",24001,\"Replay, \"\"test\"\".mp4\",0",
+                    "2026-12-05T10:00:02.0000000-05:00,\"slowride\",25001,," }), "Notes append in order with optional playback fields");
+            } finally { File.Delete(notePath); }
             using (var bmp = new Bitmap(900, 64))
             using (var graphics = Graphics.FromImage(bmp)) {
                 Caption.Draw(graphics, new Rectangle(0, 0, 900, 64), "Sing along");

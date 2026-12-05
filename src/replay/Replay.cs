@@ -22,11 +22,11 @@ namespace GH3Singalong {
 
         internal const int Fps = 60, SampleRate = 44100;
         internal const long Second = 10000000;
-        readonly string output, work, ffmpeg;
+        readonly string destination, work, ffmpeg;
         readonly ManualResetEvent stop = new ManualResetEvent(false);
         readonly object gate = new object();
         readonly List<KeyValuePair<long,int>> strums = new List<KeyValuePair<long,int>>();
-        readonly long started = (long)(Stopwatch.GetTimestamp() * (double)Second / Stopwatch.Frequency);
+        readonly long started = Now();
         bool accepting = true, disposed;
         byte[] previous, current, samples, silence = new byte[16384];
         int width, height, rendered;
@@ -37,15 +37,25 @@ namespace GH3Singalong {
         Exception frameError;
         internal readonly Task<string> Completion;
         internal bool Recording { get { lock (gate) return accepting; } }
+        internal string Filename { get { return Path.GetFileName(destination); } }
+        internal static long Now() { return (long)(Stopwatch.GetTimestamp() * (double)Second / Stopwatch.Frequency); }
 
         internal ReplayCapture(IntPtr window, int pid, string folder) {
-            output = Path.GetFullPath(folder);
+            string output = Path.GetFullPath(folder);
             ffmpeg = MusicMatcher.FindFFmpeg();
             if (ffmpeg == null) throw new IOException("FFmpeg is required for replay recording.");
             work = Path.Combine(Path.GetTempPath(), "GH3-Replay-" + Guid.NewGuid().ToString("N"));
+            destination = Path.Combine(output, "GH3 Replay " + DateTime.Now.ToString("yyyy-MM-dd HHmmss", CultureInfo.InvariantCulture)
+                + "-" + Path.GetFileName(work).Substring("GH3-Replay-".Length, 4) + ".mp4");
             Directory.CreateDirectory(output);
             Directory.CreateDirectory(work);
             Completion = Task.Run(() => Record(window, pid));
+        }
+
+        internal int? PositionAt(long time) {
+            long start = Interlocked.Read(ref videoStart);
+            if (start == 0 || time < start) return null;
+            return (int)Math.Round((time - start) / 10000.0);
         }
 
         internal void AddStrum(long time, int packed) {
@@ -77,7 +87,7 @@ namespace GH3Singalong {
             try {
                 if (!Recording) return false;
                 if (previous == null) {
-                    width = w; height = h; videoStart = time;
+                    width = w; height = h; Interlocked.Exchange(ref videoStart, time);
                     previous = new byte[checked(width * height * 4)];
                     current = new byte[previous.Length];
                     encoder = Encode("-f rawvideo -pixel_format bgra -video_size " + w + "x" + h +
@@ -141,8 +151,6 @@ namespace GH3Singalong {
             }
         }
         string Record(IntPtr window, int pid) {
-            string destination = Path.Combine(output, "GH3 Replay " + DateTime.Now.ToString("yyyy-MM-dd HHmmss", CultureInfo.InvariantCulture)
-                + "-" + Path.GetFileName(work).Substring("GH3-Replay-".Length, 4) + ".mp4");
             try {
                 IntPtr signal = stop.SafeWaitHandle.DangerousGetHandle();
                 var audio = Task.Run(() => RecordSound(pid, signal));

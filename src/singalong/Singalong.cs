@@ -13,6 +13,11 @@ using System.Windows.Forms;
 namespace GH3Singalong {
     internal sealed class Caption : Form {
         static readonly Color KeyColor = Color.FromArgb(1, 0, 1);
+        static readonly IntPtr TopmostWindow = new IntPtr(-1);
+        const uint WindowAbove = 3;
+        const uint KeepPositionAndFocus = 0x0001 | 0x0002 | 0x0010 | 0x0200;
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint relation);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
         string line = "";
         public bool HasText { get { return Visible && line.Length != 0; } }
         public Caption() {
@@ -58,10 +63,17 @@ namespace GH3Singalong {
             using (var bitmap = new Bitmap(bounds.Width, bounds.Height))
             using (var graphics = Graphics.FromImage(bitmap)) Draw(graphics, bounds, "Sing along");
         }
-        public void Prepare(Rectangle bounds) {
+        internal bool IsAbove(IntPtr game) {
+            for (IntPtr window = GetWindow(game, WindowAbove); window != IntPtr.Zero; window = GetWindow(window, WindowAbove))
+                if (window == Handle) return true;
+            return false;
+        }
+        public void Prepare(Rectangle bounds, IntPtr game) {
             if (Bounds != bounds) Bounds = bounds;
             // Keep the layered window in place between lines and songs.
             if (!Visible) { Show(); Update(); }
+            // GH3 can put its fullscreen window above other topmost windows on song start.
+            if (game != IntPtr.Zero && !IsAbove(game)) SetWindowPos(Handle, TopmostWindow, 0, 0, 0, 0, KeepPositionAndFocus);
         }
         public void Render(string text) {
             if (line == text) return;
@@ -71,7 +83,7 @@ namespace GH3Singalong {
     }
 
     internal sealed class Singalong : ApplicationContext {
-        static readonly int[] Keys = { 0x75, 0x76, 0x77, 0x1b, 0x78, 0x79 }; // F6, F7, F8, Escape, F9, F10
+        static readonly int[] Keys = { 0x75, 0x76, 0x77, 0x1b, 0x78, 0x79, 0x70 }; // F6, F7, F8, Escape, F9, F10, F1
         sealed class Receiver : NativeWindow {
             readonly Singalong owner;
             public Receiver(Singalong value) {
@@ -111,6 +123,7 @@ namespace GH3Singalong {
         readonly Catalog catalog;
         readonly GameListener audio;
         readonly MusicTrack jonas;
+        readonly NoteLog notes;
         MusicTrack selected;
         Task<TimedLyrics> words;
         readonly Dictionary<string,int> trims = new Dictionary<string,int>();
@@ -143,6 +156,7 @@ namespace GH3Singalong {
             game = Path.GetFullPath(exe); clock = new SongClock(charts);
             catalog = new Catalog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GH3Songs.index"));
             jonas = catalog.Tracks.First(t => t.Id == "mynameisjonas");
+            notes = new NoteLog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GH3 Notes.csv"));
             audio = new GameListener(catalog);
             receiver = new Receiver(this);
             menu.Items.Add("Listening for GH3 music").Enabled = false;
@@ -179,7 +193,16 @@ namespace GH3Singalong {
             }
             int width = rect.Right * 84 / 100, height = Math.Max(30, rect.Bottom * 7 / 100);
             caption.Prepare(new Rectangle(origin.X + (rect.Right - width) / 2,
-                origin.Y + rect.Bottom - height - Math.Max(3, rect.Bottom / 120), width, height));
+                origin.Y + rect.Bottom - height - Math.Max(3, rect.Bottom / 120), width, height), hwnd);
+        }
+        void RecordNote(int now, AudioMatch match) {
+            string song = null;
+            int? songMs = null;
+            if (match != null) { song = match.Track.Id; songMs = match.Position(now) - match.Track.LeadIn; }
+            else if (clock.Running) { song = jonas.Id; songMs = clock.AudioTime(now); }
+            var capture = replay != null && replay.Recording ? replay : null;
+            notes.Add(DateTimeOffset.Now, song, songMs, capture == null ? null : capture.Filename,
+                capture == null ? null : capture.PositionAt(ReplayCapture.Now()));
         }
         void ToggleReplay(IntPtr window) {
             if (replay != null) {
@@ -219,6 +242,9 @@ namespace GH3Singalong {
                 SetProp(receiver.Handle, "GH3.AudioWindows", new IntPtr(audio.WindowsRead));
                 SetProp(receiver.Handle, "GH3.LineVisible", new IntPtr(caption.HasText ? 1 : 0));
                 SetProp(receiver.Handle, "GH3.ReplayState", new IntPtr(replay == null ? 0 : replay.Recording ? 1 : 2));
+                SetProp(receiver.Handle, "GH3.NotesSaved", new IntPtr(notes.Saved));
+                string error = notes.TakeError();
+                if (error != null) tray.ShowBalloonTip(4000, "Could not save GH3 note", error, ToolTipIcon.Error);
             }
             if (hwnd == IntPtr.Zero) {
                 if (hadFocus) { Pause(); caption.Hide(); }
@@ -238,6 +264,7 @@ namespace GH3Singalong {
             if ((down & 1) != 0) trim += 250;
             if ((down & 2) != 0) trim -= 250;
             AudioMatch match = audio.Current;
+            if ((down & 64) != 0) RecordNote(now, match);
             int t;
             if (match != null) {
                 if (previousAudio == null || previousAudio.Track != match.Track ||
@@ -260,13 +287,15 @@ namespace GH3Singalong {
             caption.Render(text);
         }
         protected override void ExitThreadCore() {
+            timer.Stop();
+            notes.Flush();
             if (replay != null) {
                 replay.Stop();
                 try { replay.Completion.GetAwaiter().GetResult(); }
                 catch (IOException) { }
                 catch (ExternalException) { }
             }
-            timer.Stop(); audio.Dispose(); timer.Dispose(); receiver.DestroyHandle(); tray.Dispose(); menu.Dispose(); caption.Dispose();
+            audio.Dispose(); timer.Dispose(); receiver.DestroyHandle(); tray.Dispose(); menu.Dispose(); caption.Dispose();
             base.ExitThreadCore();
         }
     }

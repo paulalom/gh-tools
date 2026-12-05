@@ -15,6 +15,7 @@ __pycache__/
 *.iso
 *.nupkg
 GH3Songs.index
+GH3 Notes.csv
 Replays/
 Lyrics/
 /tilt.csv

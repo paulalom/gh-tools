@@ -28,12 +28,12 @@ if errorlevel 1 exit /b 1
 cl /nologo /O2 /MT /EHsc /std:c++17 /permissive- /utf-8 /W4 /LD "%replay%\replay_video.cpp" /Fe:GH3Replay.dll /link d3d11.lib dxgi.lib windowsapp.lib user32.lib
 if errorlevel 1 exit /b 1
 "%csc%" /nologo /optimize+ /platform:x64 /target:winexe /out:GH3Lyrics.exe /r:System.Web.Extensions.dll ^
-  "%singalong%\SongTiming.cs" "%singalong%\Singalong.cs" "%singalong%\AudioRecognition.cs" "%singalong%\MusicCatalog.cs" ^
+  "%singalong%\SongTiming.cs" "%singalong%\Singalong.cs" "%singalong%\AudioRecognition.cs" "%singalong%\MusicCatalog.cs" "%singalong%\NoteLog.cs" ^
   "%replay%\Replay.cs" "%replay%\ReplayFeedback.cs"
 if errorlevel 1 exit /b 1
 "%csc%" /nologo /optimize+ /platform:x64 /target:exe /main:GH3Singalong.LyricsTests /out:lyrics_test.exe /r:System.Web.Extensions.dll ^
   "%tests%\LyricsTests.cs" "%singalong%\SongTiming.cs" "%singalong%\Singalong.cs" "%singalong%\AudioRecognition.cs" ^
-  "%singalong%\MusicCatalog.cs" "%replay%\Replay.cs" "%replay%\ReplayFeedback.cs"
+  "%singalong%\MusicCatalog.cs" "%singalong%\NoteLog.cs" "%replay%\Replay.cs" "%replay%\ReplayFeedback.cs"
 if errorlevel 1 exit /b 1
 lyrics_test.exe
 set "result=%errorlevel%"

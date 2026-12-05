@@ -37,12 +37,15 @@ The overlay identifies the active song from GH3 audio. It reads `<game folder>\L
 
 | Key in GH3 | Action |
 | --- | --- |
+| F1 | Save a timestamped note marker |
 | F6 / F7 | Show lyrics 250 ms earlier or later |
 | F8 | Sync *My Name Is Jonas* manually at the first note |
 | F9 | Reset song detection |
 | F10 | Start a replay, then press again to save |
 
 Replays include the game video, game audio when available, and a CSV of physical strums. The companion saves them in `Replays` beside its EXE. Switching away from the game ends the recording. The replay uses green rings for hits and red for misses or unclear results. When some strums are unclear, the save notification reports how many. Each strum pulses for about 200 ms, and fret guides stay visible at 10% opacity between strums. The score and fret-flash detection is calibrated for the 16:9 single-player HUD.
+
+F1 appends a row to `GH3 Notes.csv` beside the companion EXE, even when F10 recording is off. Each row has a local timestamp. It includes the song ID and estimated song position when recognized, plus the replay filename and video timestamp when recording. Positions are in milliseconds.
 
 ## Optional native tilt adapter
 
