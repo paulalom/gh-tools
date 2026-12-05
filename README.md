@@ -2,6 +2,14 @@
 
 Windows tools for playing the PC release of Guitar Hero III with an Xbox PDP Riffmaster. The mapper supports both fret banks, Menu for Start, View for Back, green for Select, tilt for Star Power, and the whammy bar. The companion displays timed lyrics and records replays with physical strum timing.
 
+## Prebuilt Windows release
+
+Extract the ZIP into a writable folder and start `RiffmasterGH3.exe`. It locates the installed game and starts the lyrics companion. The ZIP includes the capture DLLs and the 73-song recognition index. Lyrics and replays use an FFmpeg build with Chromaprint, libass, and libx264 on `PATH`. The optional 32-bit adapter is under `native-tilt`. Follow the [adapter setup](#optional-native-tilt-adapter) for a game that already has a compatible guitar backend. [Download the latest release](https://github.com/paulalom/gh-tools/releases/latest)
+
+## Linux and Steam Deck
+
+The release targets 64-bit Windows. The mapper relies on `GameInputCreate`, which returns `E_NOTIMPL` in the upstream Wine and Proton sources checked. The lyrics and replay features depend on Windows process audio and window capture APIs. The 32-bit tilt wrapper is a separate candidate for Wine testing because it forwards XInput calls in the game process. It still needs a compatible guitar backend and a hardware test. [Wine GameInput source](https://github.com/wine-mirror/wine/blob/master/dlls/gameinput/gameinput.c) · [Proton GameInput source](https://github.com/ValveSoftware/wine/blob/proton_11.0/dlls/gameinput/gameinput.c) · [Windows audio capture](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) · [Windows window capture](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture)
+
 ## Build
 
 Use a 64-bit Windows PC with Guitar Hero III installed, Visual Studio or Build Tools with the C++ desktop workload and a Windows SDK, and the .NET Framework compiler included with Windows. The mapper reads the paired USB receiver through the Windows GameInput runtime. Keep the game and the mapper at the same privilege level.
