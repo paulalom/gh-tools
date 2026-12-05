@@ -51,11 +51,9 @@ namespace GH3Singalong {
         internal static string Load(string game, MusicTrack track) {
             string file = LocalFile(game, track);
             if (File.Exists(file)) return File.ReadAllText(file);
-            if (track.Id == "mynameisjonas") {
-                string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                    "GH3Singalong", "mynameisjonas.lrc");
-                if (File.Exists(old)) return Put(file, File.ReadAllText(old));
-            }
+            string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "GH3Singalong", track.Id + ".lrc");
+            if (File.Exists(old)) return Put(file, File.ReadAllText(old));
             if (new[]{"cliffsofdover","impulse","bossslash","bosstom"}.Contains(track.Id)) return null;
             string artist = track.Artist, title = track.Title;
             if (track.Id == "bossdevil") { title = "The Devil Went Down to Georgia"; artist = "Steve Ouimette"; }

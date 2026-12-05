@@ -83,7 +83,7 @@ namespace GH3Singalong {
     }
 
     internal sealed class Singalong : ApplicationContext {
-        static readonly int[] Keys = { 0x75, 0x76, 0x77, 0x1b, 0x78, 0x79, 0x70 }; // F6, F7, F8, Escape, F9, F10, F1
+        static readonly int[] Keys = { 0x70, 0x75, 0x76, 0x78, 0x79, 0x1b }; // F1, F6, F7, F9, F10, Escape
         sealed class Receiver : NativeWindow {
             readonly Singalong owner;
             public Receiver(Singalong value) {
@@ -93,11 +93,8 @@ namespace GH3Singalong {
             protected override void WndProc(ref Message m) {
                 if (m.Msg == 0x8000 + 74) {
                     int mask = (int)m.WParam.ToInt64();
-                    if (mask == 32) owner.Pause();
-                    else if (mask > 0 && mask <= 31 && owner.GameWindow() != IntPtr.Zero) {
-                        owner.strums++;
-                        if (owner.audio.Status < 0) owner.clock.Strum(unchecked((int)m.LParam.ToInt64()), mask);
-                    }
+                    if (mask == 32) owner.Reset();
+                    else if (mask > 0 && mask <= 31 && owner.GameWindow() != IntPtr.Zero) owner.strums++;
                 }
                 if (m.Msg == 0x8000 + 75 && owner.replay != null && owner.GameWindow() == owner.recordedWindow)
                     owner.replay.AddStrum(m.LParam.ToInt64(), (int)m.WParam.ToInt64());
@@ -115,14 +112,12 @@ namespace GH3Singalong {
         int lastPid = -1;
         bool correctGame;
         readonly Caption caption = new Caption();
-        readonly SongClock clock;
         readonly Receiver receiver;
         readonly NotifyIcon tray;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         readonly Catalog catalog;
         readonly GameListener audio;
-        readonly MusicTrack jonas;
         readonly NoteLog notes;
         MusicTrack selected;
         Task<TimedLyrics> words;
@@ -152,15 +147,13 @@ namespace GH3Singalong {
                 catch (UnauthorizedAccessException) { return null; }
             });
         }
-        internal Singalong(string exe, List<Chart> charts) {
-            game = Path.GetFullPath(exe); clock = new SongClock(charts);
+        internal Singalong(string exe) {
+            game = Path.GetFullPath(exe);
             catalog = new Catalog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GH3Songs.index"));
-            jonas = catalog.Tracks.First(t => t.Id == "mynameisjonas");
             notes = new NoteLog(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "GH3 Notes.csv"));
             audio = new GameListener(catalog);
             receiver = new Receiver(this);
             menu.Items.Add("Listening for GH3 music").Enabled = false;
-            menu.Items.Add("F8 at the first note for manual Jonas sync").Enabled = false;
             menu.Items.Add("F6 earlier / F7 later by 0.25 seconds").Enabled = false;
             menu.Items.Add(replayStatus);
             menu.Items.Add("Exit lyrics", null, (s, e) => ExitThread());
@@ -179,8 +172,7 @@ namespace GH3Singalong {
             }
             return correctGame ? hwnd : IntPtr.Zero;
         }
-        void Reset() { audio.Reset(); previousAudio = null; clock.Reset(); caption.Render(""); }
-        void Pause() { audio.Reset(); previousAudio = null; clock.Pause(Environment.TickCount); caption.Render(""); }
+        void Reset() { audio.Reset(); previousAudio = null; caption.Render(""); }
         void PrepareCaption(IntPtr hwnd, int now) {
             if (captionTarget == hwnd && unchecked(now - nextLayout) < 0) return;
             captionTarget = hwnd;
@@ -196,10 +188,8 @@ namespace GH3Singalong {
                 origin.Y + rect.Bottom - height - Math.Max(3, rect.Bottom / 120), width, height), hwnd);
         }
         void RecordNote(int now, AudioMatch match) {
-            string song = null;
-            int? songMs = null;
-            if (match != null) { song = match.Track.Id; songMs = match.Position(now) - match.Track.LeadIn; }
-            else if (clock.Running) { song = jonas.Id; songMs = clock.AudioTime(now); }
+            string song = match == null ? null : match.Track.Id;
+            int? songMs = match == null ? (int?)null : match.Position(now) - match.Track.LeadIn;
             var capture = replay != null && replay.Recording ? replay : null;
             notes.Add(DateTimeOffset.Now, song, songMs, capture == null ? null : capture.Filename,
                 capture == null ? null : capture.PositionAt(ReplayCapture.Now()));
@@ -235,7 +225,7 @@ namespace GH3Singalong {
             if (unchecked(now - lastReport) >= 500 || lastReport == 0) {
                 lastReport = now;
                 SetProp(receiver.Handle, "GH3.Strums", new IntPtr(strums));
-                SetProp(receiver.Handle, "GH3.LyricStarts", new IntPtr(clock.Starts + audioStarts));
+                SetProp(receiver.Handle, "GH3.LyricStarts", new IntPtr(audioStarts));
                 SetProp(receiver.Handle, "GH3.LyricMs", new IntPtr(displayMs));
                 SetProp(receiver.Handle, "GH3.AudioTrack", new IntPtr(previousAudio == null ? 0 : catalog.Tracks.IndexOf(previousAudio.Track) + 1));
                 SetProp(receiver.Handle, "GH3.AudioStatus", new IntPtr(audio.Status));
@@ -247,7 +237,7 @@ namespace GH3Singalong {
                 if (error != null) tray.ShowBalloonTip(4000, "Could not save GH3 note", error, ToolTipIcon.Error);
             }
             if (hwnd == IntPtr.Zero) {
-                if (hadFocus) { Pause(); caption.Hide(); }
+                if (hadFocus) { Reset(); caption.Hide(); }
                 captionTarget = IntPtr.Zero;
                 hadFocus = false; displayMs = 0;
                 return;
@@ -257,30 +247,23 @@ namespace GH3Singalong {
             for (int i = 0; i < Keys.Length; i++) if (GetAsyncKeyState(Keys[i]) < 0) keys |= 1 << i;
             int down = hadFocus ? keys & ~previousKeys : 0;
             previousKeys = keys; hadFocus = true;
-            if ((down & 32) != 0) ToggleReplay(hwnd);
-            if ((down & 8) != 0) Pause();
-            if ((down & 16) != 0) Reset();
-            if ((down & 4) != 0) clock.StartAtFirstNote(now);
-            if ((down & 1) != 0) trim += 250;
-            if ((down & 2) != 0) trim -= 250;
+            if ((down & 16) != 0) ToggleReplay(hwnd);
+            if ((down & (8 | 32)) != 0) Reset();
+            if ((down & 2) != 0) trim += 250;
+            if ((down & 4) != 0) trim -= 250;
             AudioMatch match = audio.Current;
-            if ((down & 64) != 0) RecordNote(now, match);
-            int t;
-            if (match != null) {
-                if (previousAudio == null || previousAudio.Track != match.Track ||
-                    Math.Abs(previousAudio.Position(now) - match.Position(now)) > 1300) audioStarts++;
-                previousAudio = match;
-                if (clock.Running) clock.Reset();
-                SelectTrack(match.Track);
-                t = match.Position(now) - match.Track.LeadIn;
-            } else {
+            if ((down & 1) != 0) RecordNote(now, match);
+            if (match == null) {
                 previousAudio = null;
-                if (!clock.Running || clock.AudioTime(now) > 209000) {
-                    if (clock.Running) clock.Reset();
-                    displayMs = 0; caption.Render(""); return;
-                }
-                SelectTrack(jonas); t = clock.AudioTime(now);
+                displayMs = 0;
+                caption.Render("");
+                return;
             }
+            if (previousAudio == null || previousAudio.Track != match.Track ||
+                Math.Abs(previousAudio.Position(now) - match.Position(now)) > 1300) audioStarts++;
+            previousAudio = match;
+            SelectTrack(match.Track);
+            int t = match.Position(now) - match.Track.LeadIn;
             displayMs = t + 1;
             TimedLyrics available = words != null && words.Status == TaskStatus.RanToCompletion ? words.Result : null;
             string text = available == null ? "" : available.At(t + trim);
@@ -314,8 +297,6 @@ namespace GH3Singalong {
                         exe = Path.Combine(path, "GH3.exe");
                     }
                 }
-                string file = Path.Combine(Path.GetDirectoryName(exe), "DATA", "SONGS", "mynameisjonas_song.pak.xen");
-                var charts = Chart.Load(file, "mynameisjonas");
                 bool created;
                 using (var single = new Mutex(true, @"Local\GH3.Riffmaster.Singalong", out created)) {
                     if (!created) return 0;
@@ -323,7 +304,7 @@ namespace GH3Singalong {
                     SetProcessDPIAware();
                     Application.EnableVisualStyles();
                     Caption.WarmUp();
-                    using (var app = new Singalong(exe, charts)) Application.Run(app);
+                    using (var app = new Singalong(exe)) Application.Run(app);
                 }
                 return 0;
             } catch (Exception e) {

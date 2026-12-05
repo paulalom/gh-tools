@@ -39,7 +39,6 @@ The overlay identifies the active song from GH3 audio. It reads `<game folder>\L
 | --- | --- |
 | F1 | Save a timestamped note marker |
 | F6 / F7 | Show lyrics 250 ms earlier or later |
-| F8 | Sync *My Name Is Jonas* manually at the first note |
 | F9 | Reset song detection |
 | F10 | Start a replay, then press again to save |
 

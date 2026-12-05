@@ -7,6 +7,11 @@ using System.Linq;
 using System.Text;
 
 namespace GH3Singalong {
+    internal struct Note {
+        public int Time, Frets;
+        public Note(int time, int frets) { Time = time; Frets = frets; }
+    }
+
     internal static class ReplayFeedback {
         const int FrameRate = ReplayCapture.Fps;
         const int ScoreWidth = 146, ScoreHeight = 28;
