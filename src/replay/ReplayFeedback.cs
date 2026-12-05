@@ -138,12 +138,13 @@ namespace GH3Singalong {
             string filter = "[0:v]crop=iw:" + height + ":0:0,scale=1280:720,split[s][f];" +
                 "[s]crop=146:28:224:478,pad=256:28:0:0[score];[f]crop=512:56:384:596,scale=256:28[flash];" +
                 "[score][flash]vstack";
-            var info = new ProcessStartInfo(ffmpeg, "-hide_banner -loglevel error -nostdin -i \"" + movie +
+            var info = new ProcessStartInfo(ffmpeg, "-hide_banner -loglevel error -nostdin -threads 2 -i \"" + movie +
                 "\" -an -filter_complex_threads 2 -filter_complex \"" + filter +
                 "\" -fps_mode passthrough -pix_fmt rgb24 -threads 1 -f rawvideo pipe:1") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
             };
             using (var gen = Process.Start(info)) {
+                BackgroundPriority.Lower(gen);
                 var error = gen.StandardError.ReadToEndAsync();
                 var buffer = new byte[ScanWidth * (ScoreHeight + FlashHeight) * 3];
                 var mask = new byte[ScoreWidth * ScoreHeight];

@@ -6,7 +6,22 @@ using System.Linq;
 namespace GH3Singalong {
     internal static class LyricsTests {
         static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
+        [STAThread]
         public static int Main(string[] args) {
+            if (args.Length > 0 && args[0] == "--caption-window") {
+                using (var caption = new Caption()) {
+                    var bounds = new Rectangle(-12000, -12000, 900, 64);
+                    caption.Prepare(bounds);
+                    var window = caption.Handle;
+                    Check(caption.Visible && !caption.HasText, "The blank caption window is ready before the first line");
+                    Check(caption.Bounds == bounds, "The blank caption starts at the game bounds");
+                    caption.Render("First line");
+                    Check(caption.HasText && caption.Handle == window, "The first line reuses the ready window");
+                    caption.Render("");
+                    Check(caption.Visible && !caption.HasText && caption.Handle == window, "A lyric gap keeps the caption window ready");
+                }
+                return 0;
+            }
             if (args.Length > 0 && args[0] == "--audio") {
                 var c = new Catalog(args[1]);
                 if (args.Length == 2) {
@@ -19,9 +34,8 @@ namespace GH3Singalong {
                     Check(MusicMatcher.Find(c, new uint[40], 8000, 120000, null) == null, "Silence recognized");
                     Console.WriteLine("Exact fingerprint lookup passed for " + c.Tracks.Count + " tracks.");
                 } else {
-                    var bytes = File.ReadAllBytes(args[2]); var pcm = new short[bytes.Length/2];
-                    Buffer.BlockCopy(bytes, 0, pcm, 0, bytes.Length);
-                    var found = MusicMatcher.Find(c, MusicMatcher.Print(pcm), pcm.Length * 1000 / 11025, 100000, null);
+                    var pcm = File.ReadAllBytes(args[2]);
+                    var found = MusicMatcher.Find(c, MusicMatcher.Print(pcm, pcm.Length), pcm.Length / 2 * 1000 / 11025, 100000, null);
                     if (args[3] == "preview") Check(found == null, "Song preview accepted as gameplay");
                     else {
                         Check(found != null && found.Track.Id == args[3], "Wrong recording");

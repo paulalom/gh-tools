@@ -61,10 +61,12 @@ namespace GH3Singalong {
             }
         }
         Process Encode(string arguments) {
-            return Process.Start(new ProcessStartInfo(ffmpeg, "-hide_banner -nostdin -loglevel error " + arguments) {
+            var process = Process.Start(new ProcessStartInfo(ffmpeg, "-hide_banner -nostdin -loglevel error -filter_threads 2 " + arguments) {
                 WorkingDirectory = work, UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardError = true
             });
+            BackgroundPriority.Lower(process);
+            return process;
         }
         static void FinishEncoder(Process process, Task<string> errors) {
             process.StandardInput.Close();
@@ -179,7 +181,7 @@ namespace GH3Singalong {
                         + "S:all=1,apad -c:a aac -b:a 192k -shortest";
                 }
                 using (var final = Encode("-i video.mp4" + soundInput + " -vf ass=overlay.ass" + soundFilter
-                    + " -c:v libx264 -preset veryfast -crf 19 -pix_fmt yuv420p -movflags +faststart annotated.mp4")) {
+                    + " -c:v libx264 -threads 2 -preset veryfast -crf 19 -pix_fmt yuv420p -movflags +faststart annotated.mp4")) {
                     FinishEncoder(final, final.StandardError.ReadToEndAsync());
                 }
                 File.Move(Path.Combine(work, "annotated.mp4"), destination);

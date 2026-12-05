@@ -7,6 +7,13 @@ using System.Threading;
 using System.Threading.Tasks;
 
 namespace GH3Singalong {
+    internal static class BackgroundPriority {
+        internal static void Lower(Process process) {
+            try { process.PriorityClass = ProcessPriorityClass.BelowNormal; }
+            catch (System.ComponentModel.Win32Exception) { }
+            catch (InvalidOperationException) { }
+        }
+    }
     internal sealed class AudioMatch {
         public MusicTrack Track; public int BankMs, AtTick;
         public int Position(int now) { return BankMs + unchecked(now - AtTick); }
@@ -25,19 +32,20 @@ namespace GH3Singalong {
                 .Select(p => p.Trim().Trim('"')).Where(p => p.Length > 0 && Path.IsPathRooted(p))
                 .Select(p => Path.Combine(p, "ffmpeg.exe")).FirstOrDefault(File.Exists);
         }
-        internal static uint[] Print(short[] samples) {
+        internal static uint[] Print(byte[] pcm, int bytes) {
             var exe = FindFFmpeg();
             if (exe == null) throw new IOException("FFmpeg was not found on PATH.");
             var info = new ProcessStartInfo(exe,
-                "-nostdin -hide_banner -loglevel error -f s16le -ar 11025 -ac 1 -i pipe:0 -f chromaprint -fp_format raw pipe:1") {
+                "-nostdin -hide_banner -loglevel error -filter_threads 1 -threads 1" +
+                " -f s16le -ar 11025 -ac 1 -i pipe:0 -f chromaprint -fp_format raw pipe:1") {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardInput = true,
                 RedirectStandardOutput = true, RedirectStandardError = true };
             using (var p = Process.Start(info))
             using (var dest = new MemoryStream()) {
+                BackgroundPriority.Lower(p);
                 var output = p.StandardOutput.BaseStream.CopyToAsync(dest);
                 var error = p.StandardError.ReadToEndAsync();
-                var bytes = new byte[samples.Length * 2]; Buffer.BlockCopy(samples, 0, bytes, 0, bytes.Length);
-                p.StandardInput.BaseStream.Write(bytes, 0, bytes.Length); p.StandardInput.Close();
+                p.StandardInput.BaseStream.Write(pcm, 0, bytes); p.StandardInput.Close();
                 if (!p.WaitForExit(6000)) { p.Kill(); throw new IOException("Audio fingerprint timed out."); }
                 output.Wait();
                 if (p.ExitCode != 0) throw new IOException(error.Result);
@@ -84,6 +92,7 @@ namespace GH3Singalong {
         static extern int ListenToGame(int pid, IntPtr stop, Receive receive);
         readonly object gate = new object();
         readonly short[] ring = new short[11025 * 8];
+        readonly byte[] pcm = new byte[11025 * 8 * sizeof(short)];
         readonly Catalog catalog;
         int write, available, endTick, silent, generation, desiredPid, lastAttempt;
         ManualResetEvent cancel;
@@ -133,12 +142,15 @@ namespace GH3Singalong {
                     (search != null && !search.IsCompleted) || (lastSearch != 0 && unchecked(now - lastSearch) < 950)) return;
                 lastSearch = now;
                 int size = available, start = (write - size + ring.Length) % ring.Length;
-                var samples = new short[size]; int part = Math.Min(size, ring.Length - start);
-                Array.Copy(ring, start, samples, 0, part); Array.Copy(ring, 0, samples, part, size - part);
+                // Only one search is active, so reuse the PCM buffer across windows.
+                int partBytes = Math.Min(size, ring.Length - start) * sizeof(short);
+                int bytes = size * sizeof(short);
+                Buffer.BlockCopy(ring, start * sizeof(short), pcm, 0, partBytes);
+                Buffer.BlockCopy(ring, 0, pcm, partBytes, bytes - partBytes);
                 int end = endTick, epoch = generation; AudioMatch previous = current ?? tentative;
                 search = Task.Run(() => {
                     AudioMatch match = null;
-                    try { match = MusicMatcher.Find(catalog, MusicMatcher.Print(samples), size * 1000 / 11025, end, previous); }
+                    try { match = MusicMatcher.Find(catalog, MusicMatcher.Print(pcm, bytes), size * 1000 / 11025, end, previous); }
                     catch (IOException) { Status = -3; }
                     catch (System.ComponentModel.Win32Exception) { Status = -4; }
                     lock (gate) {

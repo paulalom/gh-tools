@@ -13,9 +13,11 @@ using System.Windows.Forms;
 namespace GH3Singalong {
     internal sealed class Caption : Form {
         static readonly Color KeyColor = Color.FromArgb(1, 0, 1);
-        public string Line = "";
+        string line = "";
+        public bool HasText { get { return Visible && line.Length != 0; } }
         public Caption() {
             FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
             ShowInTaskbar = false; TopMost = true; DoubleBuffered = true;
             BackColor = TransparencyKey = KeyColor;
             Text = "GH3 lyrics";
@@ -50,16 +52,26 @@ namespace GH3Singalong {
                 }
             }
         }
-        protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics, ClientRectangle, Line); }
-        public void Render(Rectangle bounds, string line) {
-            if (line.Length == 0) { if (Visible) Hide(); return; }
+        protected override void OnPaint(PaintEventArgs e) { Draw(e.Graphics, ClientRectangle, line); }
+        internal static void WarmUp() {
+            var bounds = new Rectangle(0, 0, 320, 48);
+            using (var bitmap = new Bitmap(bounds.Width, bounds.Height))
+            using (var graphics = Graphics.FromImage(bitmap)) Draw(graphics, bounds, "Sing along");
+        }
+        public void Prepare(Rectangle bounds) {
             if (Bounds != bounds) Bounds = bounds;
-            if (Line != line) { Line = line; Invalidate(); }
-            if (!Visible) Show();
+            // Keep the layered window in place between lines and songs.
+            if (!Visible) { Show(); Update(); }
+        }
+        public void Render(string text) {
+            if (line == text) return;
+            line = text;
+            Invalidate();
         }
     }
 
     internal sealed class Singalong : ApplicationContext {
+        static readonly int[] Keys = { 0x75, 0x76, 0x77, 0x1b, 0x78, 0x79 }; // F6, F7, F8, Escape, F9, F10
         sealed class Receiver : NativeWindow {
             readonly Singalong owner;
             public Receiver(Singalong value) {
@@ -107,6 +119,8 @@ namespace GH3Singalong {
         int trim, strums, lastReport;
         int previousKeys;
         bool hadFocus;
+        IntPtr captionTarget;
+        int nextLayout;
         ReplayCapture replay;
         IntPtr recordedWindow;
         readonly ToolStripMenuItem replayStatus = new ToolStripMenuItem("F10 to record a replay in GH3") { Enabled = false };
@@ -115,7 +129,7 @@ namespace GH3Singalong {
             if (selected != null) trims[selected.Id] = trim;
             selected = track;
             menu.Items[0].Text = track == null ? "Listening for GH3 music" : track.Title + " · " + track.Artist;
-            caption.Hide(); trim = 0; words = null;
+            caption.Render(""); trim = 0; words = null;
             if (track == null) return;
             trims.TryGetValue(track.Id, out trim);
             words = Task.Run(() => {
@@ -151,8 +165,22 @@ namespace GH3Singalong {
             }
             return correctGame ? hwnd : IntPtr.Zero;
         }
-        void Reset() { audio.Reset(); previousAudio = null; clock.Reset(); if (caption.Visible) caption.Hide(); }
-        void Pause() { audio.Reset(); previousAudio = null; clock.Pause(Environment.TickCount); if (caption.Visible) caption.Hide(); }
+        void Reset() { audio.Reset(); previousAudio = null; clock.Reset(); caption.Render(""); }
+        void Pause() { audio.Reset(); previousAudio = null; clock.Pause(Environment.TickCount); caption.Render(""); }
+        void PrepareCaption(IntPtr hwnd, int now) {
+            if (captionTarget == hwnd && unchecked(now - nextLayout) < 0) return;
+            captionTarget = hwnd;
+            nextLayout = unchecked(now + 200);
+            RECT rect;
+            var origin = new Point();
+            if (!GetClientRect(hwnd, out rect) || !ClientToScreen(hwnd, ref origin) || rect.Bottom < 100) {
+                caption.Hide();
+                return;
+            }
+            int width = rect.Right * 84 / 100, height = Math.Max(30, rect.Bottom * 7 / 100);
+            caption.Prepare(new Rectangle(origin.X + (rect.Right - width) / 2,
+                origin.Y + rect.Bottom - height - Math.Max(3, rect.Bottom / 120), width, height));
+        }
         void ToggleReplay(IntPtr window) {
             if (replay != null) {
                 replay.Stop();
@@ -189,13 +217,18 @@ namespace GH3Singalong {
                 SetProp(receiver.Handle, "GH3.AudioTrack", new IntPtr(previousAudio == null ? 0 : catalog.Tracks.IndexOf(previousAudio.Track) + 1));
                 SetProp(receiver.Handle, "GH3.AudioStatus", new IntPtr(audio.Status));
                 SetProp(receiver.Handle, "GH3.AudioWindows", new IntPtr(audio.WindowsRead));
-                SetProp(receiver.Handle, "GH3.LineVisible", new IntPtr(caption.Visible ? 1 : 0));
+                SetProp(receiver.Handle, "GH3.LineVisible", new IntPtr(caption.HasText ? 1 : 0));
                 SetProp(receiver.Handle, "GH3.ReplayState", new IntPtr(replay == null ? 0 : replay.Recording ? 1 : 2));
             }
-            if (hwnd == IntPtr.Zero) { if (hadFocus) Pause(); hadFocus = false; displayMs = 0; return; }
+            if (hwnd == IntPtr.Zero) {
+                if (hadFocus) { Pause(); caption.Hide(); }
+                captionTarget = IntPtr.Zero;
+                hadFocus = false; displayMs = 0;
+                return;
+            }
+            PrepareCaption(hwnd, now);
             int keys = 0;
-            int[] listen = { 0x75, 0x76, 0x77, 0x1b, 0x78, 0x79 }; // F6, F7, F8, Escape, F9, F10
-            for (int i = 0; i < listen.Length; i++) if (GetAsyncKeyState(listen[i]) < 0) keys |= 1 << i;
+            for (int i = 0; i < Keys.Length; i++) if (GetAsyncKeyState(Keys[i]) < 0) keys |= 1 << i;
             int down = hadFocus ? keys & ~previousKeys : 0;
             previousKeys = keys; hadFocus = true;
             if ((down & 32) != 0) ToggleReplay(hwnd);
@@ -217,18 +250,14 @@ namespace GH3Singalong {
                 previousAudio = null;
                 if (!clock.Running || clock.AudioTime(now) > 209000) {
                     if (clock.Running) clock.Reset();
-                    displayMs = 0; if (caption.Visible) caption.Hide(); return;
+                    displayMs = 0; caption.Render(""); return;
                 }
                 SelectTrack(jonas); t = clock.AudioTime(now);
             }
             displayMs = t + 1;
-            RECT rect; var origin = new Point();
-            if (!GetClientRect(hwnd, out rect) || !ClientToScreen(hwnd, ref origin) || rect.Bottom < 100) { caption.Hide(); return; }
-            int width = rect.Right * 84 / 100, height = Math.Max(30, rect.Bottom * 7 / 100);
-            var area = new Rectangle(origin.X + (rect.Right - width) / 2, origin.Y + rect.Bottom - height - Math.Max(3, rect.Bottom / 120), width, height);
             TimedLyrics available = words != null && words.Status == TaskStatus.RanToCompletion ? words.Result : null;
             string text = available == null ? "" : available.At(t + trim);
-            caption.Render(area, text);
+            caption.Render(text);
         }
         protected override void ExitThreadCore() {
             if (replay != null) {
@@ -261,8 +290,10 @@ namespace GH3Singalong {
                 bool created;
                 using (var single = new Mutex(true, @"Local\GH3.Riffmaster.Singalong", out created)) {
                     if (!created) return 0;
+                    using (var self = Process.GetCurrentProcess()) BackgroundPriority.Lower(self);
                     SetProcessDPIAware();
                     Application.EnableVisualStyles();
+                    Caption.WarmUp();
                     using (var app = new Singalong(exe, charts)) Application.Run(app);
                 }
                 return 0;
